@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="jc-dumpling-build" content="2026-11-23-v61-reference-list-then-steamed-buns" />
+  <meta name="jc-dumpling-build" content="2026-11-30-v62-canonical-entry-order" />
   <title>Jeng Chi Dumpling Inventory 360 — Monday Weekly System</title>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -5347,10 +5347,12 @@
 
     .daily-prep-grid{
       display:grid;
-      grid-template-columns:repeat(2,minmax(0,1fr));
+      grid-template-columns:minmax(0,1fr);
       gap:11px;
       align-items:start;
     }
+
+    .daily-prep-reference-divider td{border-top:3px solid #f79646!important}
 
     .daily-prep-square{
       min-width:0;
@@ -5635,7 +5637,7 @@
         <h1>Dumpling Inventory 360</h1>
         <div class="subtitle">Live Supabase workbook · inventory, par, prep, reporting, and week comparison</div>
       </div>
-      <div class="build-chip" title="Current production build">MONDAY BUILD · V57 · DAILY PREP SYNC · LOBSTER SEAFOOD</div>
+      <div class="build-chip" title="Current production build">MONDAY BUILD · V62 · FIXED ENTRY ORDER</div>
       <div id="connectionChip" class="connection-chip"><i class="fa-solid fa-circle-notch fa-spin"></i> Connecting to database</div>
     </div>
   </header>
@@ -6669,7 +6671,7 @@
     "use strict";
 
     console.info(
-      "Jeng Chi Dumpling Inventory 360 — MONDAY PRODUCTION BUILD V59 — CANONICAL PRIOR-WEEK SALES PERIOD",
+      "Jeng Chi Dumpling Inventory 360 — MONDAY PRODUCTION BUILD V62 — CANONICAL ENTRY ORDER",
       "Canonical first week: 2026-07-13",
       "Permanent manual-sales planning horizon: 2026-07-13 through 2028-12-31"
     );
@@ -8706,7 +8708,7 @@
       {item_key:"pork_crab_juicy_dumplings",label:"Pork & Crab Juicy Dumplings 蟹粉小包"},
       {item_key:"beef_juicy_dumplings",label:"Beef Juicy Dumplings 牛肉小包"},
       {item_key:"shrimp_pork_steamed_dumplings",label:"Shrimp & Pork Steamed Dumplings 虾蒸饺"},
-      {item_key:"vegetarian_steamed_dumplings",label:"Vegetable Steamed Dumplings 素菜蒸饺"},
+      {item_key:"vegetarian_steamed_dumplings",label:"Vegetable Steamed Dumplings 素蒸饺"},
       {item_key:"chicken_steamed_dumplings",label:"Chicken Steamed Dumplings 鸡蒸饺"},
       {item_key:"lobster_juicy_dumplings",label:"Lobster Juicy Dumplings 龙虾小笼包"},
       {item_key:"hot_pot_sticker",label:"Hotpot Sticker 锅贴"},
@@ -8760,6 +8762,28 @@
         : Number.MAX_SAFE_INTEGER;
     }
 
+    // Shared presentation order; original database rows and keys remain untouched.
+    function canonicalEntryRows(sourceRows){
+      return [...(sourceRows||[])].sort((a,b)=>{
+        const aOrder=databaseFixedOrderIndex(a);
+        const bOrder=databaseFixedOrderIndex(b);
+        return aOrder-bOrder || String(a.name||"").localeCompare(String(b.name||"")) ||
+          String(a.item_key||"").localeCompare(String(b.item_key||""));
+      });
+    }
+
+    function canonicalEntryLabel(row){
+      const rank=databaseFixedOrderIndex(row);
+      return DATABASE_CANONICAL_ROWS[rank]?.label || displayProductName(row.name);
+    }
+
+    function canonicalEntryNumber(row,index,rows){
+      const rank=databaseFixedOrderIndex(row);
+      return rank===Number.MAX_SAFE_INTEGER
+        ? DATABASE_CANONICAL_ROWS.length+1+rows.slice(0,index).filter(r=>databaseFixedOrderIndex(r)===Number.MAX_SAFE_INTEGER).length
+        : rank+1;
+    }
+
     function renderDatabase(){
       const container=document.getElementById("databaseSquareGrid");
       if(!container || !workbookData) return;
@@ -8784,11 +8808,7 @@
       // One continuous paper-style list, independent of database grouping.
       // The screenshot's #1-#23 reference list comes first; buns are #24-#26.
       // A unique item_key is the source of truth for read/write operations.
-      const rows=[...sourceRows].sort((a,b)=>{
-        const aOrder=databaseFixedOrderIndex(a);
-        const bOrder=databaseFixedOrderIndex(b);
-        return aOrder-bOrder || String(a.name||"").localeCompare(String(b.name||""));
-      });
+      const rows=canonicalEntryRows(sourceRows);
 
       let html=`
         <div class="database-order-scroll">
@@ -8814,13 +8834,14 @@
       html+=`<th class="database-order-par">Par</th></tr></thead><tbody>`;
       rows.forEach((row,index)=>{
         const key=String(row.item_key||"");
-        const name=DATABASE_LABEL_BY_KEY.get(key)||displayProductName(row.name);
-        const isSteamedBun=DATABASE_ORDER_BY_KEY.has(key) && DATABASE_ORDER_BY_KEY.get(key)>=23;
-        const divider=(index>0 && [9,16,23].includes(index))?"database-order-divider":"";
+        const name=canonicalEntryLabel(row);
+        const rank=databaseFixedOrderIndex(row);
+        const isSteamedBun=rank>=23 && rank<26;
+        const divider=[9,16,23].includes(rank)?"database-order-divider":"";
         const counts=row.counts||{};
         html+=`
           <tr class="${divider} ${isSteamedBun?"database-order-bun":""}">
-            <td class="database-order-sequence">${index+1}</td>
+            <td class="database-order-sequence">${canonicalEntryNumber(row,index,rows)}</td>
             <td class="database-order-name">${escapeHtml(name)}</td>
         `;
         dates.forEach(date=>{
@@ -9687,52 +9708,8 @@
       const sourceRows=getDailyPrepSourceRows(dailyPrepWeekStart);
       const days=Array.from({length:5},(_,index)=>addDays(dailyPrepWeekStart,index));
       const dayNames=["Wednesday","Thursday","Friday","Saturday","Sunday"];
-      /*
-        Daily Prep visual grouping.
-        Keep Steamed Dumplings separate from production-only Steamed Buns
-        (including Green Onion Steamed Bun) and Crab Rangoon. The specialty box is intentionally rendered after
-        the Steamed Dumplings / Other row so it appears directly underneath
-        the Steamed Dumplings area in the two-column workspace.
-      */
-      const STEAMED_BUNS_CRAB_KEYS=new Set([
-        "pork_cabbage_steamed_buns",
-        "vegetarian_steamed_buns",
-        "green_onion_steamed_bun",
-        "crab_rangoon"
-      ]);
-
-      const sectionOrder=[
-        "Juicy",
-        "Boiled",
-        "Steamed",
-        "Other",
-        "SteamedBunsCrab"
-      ];
-
-      const sectionTitles={
-        Juicy:"Juicy Dumplings",
-        Boiled:"Boiled Dumplings",
-        Steamed:"Steamed Dumplings",
-        Other:"Other / Wontons / Turnovers",
-        SteamedBunsCrab:"Steamed Buns & Crab Rangoon"
-      };
-
-      const rowsBySection=new Map(sectionOrder.map(section=>[section,[]]));
-
-      sourceRows.forEach(row=>{
-        const itemKey=String(row.item_key||"");
-
-        if(STEAMED_BUNS_CRAB_KEYS.has(itemKey)){
-          rowsBySection.get("SteamedBunsCrab").push(row);
-          return;
-        }
-
-        const section=rowsBySection.has(row.display_group)
-          ? row.display_group
-          : "Other";
-
-        rowsBySection.get(section).push(row);
-      });
+      // Same physical worksheet sequence as Monday inventory. No category resorting.
+      const rows=canonicalEntryRows(sourceRows);
 
       const todayIso=(()=>{
         const now=new Date();
@@ -9742,18 +9719,11 @@
         return `${year}-${month}-${day}`;
       })();
 
-      gridContainer.innerHTML=sectionOrder.map(section=>{
-        const rows=rowsBySection.get(section).sort((a,b)=>{
-          const aOrder=databaseFixedOrderIndex(a);
-          const bOrder=databaseFixedOrderIndex(b);
-          if(aOrder!==bOrder) return aOrder-bOrder;
-          return String(a.name).localeCompare(String(b.name));
-        });
-
+      gridContainer.innerHTML=(()=>{
         let html=`
           <section class="daily-prep-square">
             <div class="daily-prep-square-header">
-              <strong>${escapeHtml(sectionTitles[section])}</strong>
+              <strong>Daily Prep — Reference Item Order</strong>
               <span>${rows.length} item${rows.length===1?"":"s"} · Actual Production</span>
             </div>
             <div class="daily-prep-table-wrap">
@@ -9784,10 +9754,10 @@
           let hasAny=false;
 
           html+=`
-            <tr>
+            <tr class="${[9,16,23].includes(databaseFixedOrderIndex(row))?"daily-prep-reference-divider":""}">
               <td class="daily-prep-item">
-                <span class="daily-prep-rank">${index+1}</span>
-                ${escapeHtml(displayProductName(row.name))}
+                <span class="daily-prep-rank">${canonicalEntryNumber(row,index,rows)}</span>
+                ${escapeHtml(canonicalEntryLabel(row))}
               </td>
           `;
 
@@ -9838,7 +9808,7 @@
         `;
 
         return html;
-      }).join("");
+      })();
 
       updateDailyPrepSummary();
     }
@@ -9885,13 +9855,22 @@
         clearTimeout(timer);
         dailyPrepSaveTimers.delete(key);
       }
-      await saveDailyPrepEntry(input);
+      return await saveDailyPrepEntry(input);
     }
 
-    function handleDailyPrepKey(event,input){
+    async function handleDailyPrepKey(event,input){
       if(event.key==="Enter"){
         event.preventDefault();
-        input.blur();
+        const direction=event.shiftKey?-1:1;
+        const cells=[...document.querySelectorAll("#dailyPrepGrid .daily-prep-input")];
+        const sameDay=cells.filter(cell=>cell.dataset.productionDate===input.dataset.productionDate);
+        const next=sameDay[sameDay.indexOf(input)+direction];
+        const saved=await commitDailyPrepSave(input);
+        if(saved && next){
+          next.focus();
+          next.select();
+          next.scrollIntoView({block:"nearest",inline:"nearest"});
+        }
       }
       if(event.key==="Escape"){
         event.preventDefault();
@@ -13779,69 +13758,24 @@
     }
 
     function getAdjacentInventoryPosition(input,direction=1){
-      const grid=workbookData?.database_grid||[];
+      const grid=canonicalEntryRows(workbookData?.database_grid||[]);
       const dates=databaseDisplayDates();
-      let rowIndex=grid.findIndex(row=>row.item_key===input.dataset.itemKey);
-      let dateIndex=dates.indexOf(input.dataset.countDate);
-
+      if(!grid.length || !dates.length) return null;
+      const rowIndex=grid.findIndex(row=>row.item_key===input.dataset.itemKey);
+      const dateIndex=dates.indexOf(input.dataset.countDate);
       if(rowIndex<0||dateIndex<0) return null;
-
-      if(direction>0){
-        rowIndex+=1;
-
-        if(rowIndex>=grid.length){
-          rowIndex=0;
-          dateIndex+=1;
-        }
-
-        if(dateIndex>=dates.length){
-          const nextView=getAdjacentDatabaseMonth(1);
-          if(!nextView) return null;
-
-          const nextDates=getMondayDatesForMonth(nextView.year,nextView.month);
-          if(!nextDates.length) return null;
-
-          return {
-            itemKey:grid[0].item_key,
-            countDate:nextDates[0],
-            viewYear:nextView.year,
-            viewMonth:nextView.month
-          };
-        }
-      }else{
-        rowIndex-=1;
-
-        if(rowIndex<0){
-          rowIndex=grid.length-1;
-          dateIndex-=1;
-        }
-
-        if(dateIndex<0){
-          const previousView=getAdjacentDatabaseMonth(-1);
-          if(!previousView) return null;
-
-          const previousDates=getMondayDatesForMonth(
-            previousView.year,
-            previousView.month
-          );
-
-          if(!previousDates.length) return null;
-
-          return {
-            itemKey:grid[grid.length-1].item_key,
-            countDate:previousDates[previousDates.length-1],
-            viewYear:previousView.year,
-            viewMonth:previousView.month
-          };
-        }
-      }
-
-      return {
-        itemKey:grid[rowIndex].item_key,
-        countDate:dates[dateIndex],
-        viewYear:databaseViewYear,
-        viewMonth:databaseViewMonth
-      };
+      const step=direction<0?-1:1;
+      const positions=(dateList,year,month)=>dateList.flatMap(countDate=>grid.map(row=>({
+        itemKey:row.item_key,countDate,viewYear:year,viewMonth:month
+      })).filter(pos=>isItemOperationalOn(pos.itemKey,pos.countDate)));
+      const current=positions(dates,databaseViewYear,databaseViewMonth);
+      const index=current.findIndex(pos=>pos.itemKey===input.dataset.itemKey && pos.countDate===input.dataset.countDate);
+      if(index<0) return null;
+      if(current[index+step]) return current[index+step];
+      const adjacent=getAdjacentDatabaseMonth(step);
+      if(!adjacent) return null;
+      const other=positions(getMondayDatesForMonth(adjacent.year,adjacent.month),adjacent.year,adjacent.month);
+      return (step>0?other[0]:other[other.length-1])||null;
     }
 
     function getAdjacentDatabaseMonth(direction){
@@ -14148,7 +14082,7 @@
     function exportWorkbook(){
       if(!workbookData){showMessage("globalMessage","The workbook is not loaded.","error");return}
       const wb=XLSX.utils.book_new();
-      const grid=workbookData.database_grid||[];
+      const grid=canonicalEntryRows(workbookData.database_grid||[]);
       const dates=databaseDisplayDates(workbookData.selected_count_date,workbookData.inventory_dates||[]);
       const databaseRows=grid.map(row=>{
         const record={"Dumpling Name":row.name};dates.forEach(d=>record[formatDate(d)]=row.counts?.[d]??"");record["JC Prep Category"]=row.category;record["JC Prep Code"]=row.prep_code;record["Weekly Par Level"]=row.weekly_par??"NO PAR SET";return record;
