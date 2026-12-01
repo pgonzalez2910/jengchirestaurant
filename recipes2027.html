@@ -6521,6 +6521,7 @@ async function loadCloudLibraryImpl(){
     if(!data.length)break;
     for(const row of data){
       const snap=row.snapshot||{};
+      if(snap.archived===true&&['dddda127-1fd8-5bb4-81f1-9571ef35c214','1ca20878-2346-5bb3-aa14-135bb6bca931'].includes(row.component_id))continue;
       const sheet={...snap,id:row.id,component_id:row.component_id,file:row.workbook_name,sheet:row.worksheet_name,order:row.worksheet_order,file_sha256:row.source_sha256,updated_at:row.updated_at};
       if(snap.styles&&!styles[sheet.file])styles[sheet.file]=snap.styles;
       delete sheet.styles;
@@ -7107,7 +7108,18 @@ function jcBoatState(sheet){
  const added_rows=(st.added_rows||[]).filter(x=>addedProductLabel(x.cells).code!=='FRRICE-INTERNAL').map(x=>({...x,cells:{...x.cells,0:x.cells?.[0]===''||x.cells?.[0]==null?'':Number((Number(x.cells[0])*factor/base).toFixed(6))}}));
  return {...st,cells,removed_rows:[...removed],added_rows};
 }
+const jcAlmondLargeId='3c662ea6-0006-5bac-8b10-3348877d1898',jcAlmondSmallId='c4702027-c000-4000-8000-000000000001';
+function jcAlmondSmallState(sheet){
+ const master=(bridge()?.getLibrary()?.sheets||[]).find(s=>s.component_id===jcAlmondLargeId);
+ if(!master)return {cells:{},added_rows:[],removed_rows:[]};
+ const source=state(master),current=yieldValue(master)||80,factor=80/current,cells={...source.cells};
+ for(const row of master.rows||[]){if(!ingredientRow(master,row.r))continue;const q=cellValue(master,row.r,0);if(q!==''&&q!=null&&Number.isFinite(Number(q)))cells[k(row.r,0)]=Number((Number(q)*factor).toFixed(6));}
+ const added_rows=(source.added_rows||[]).map(r=>({...r,cells:{...r.cells,0:r.cells?.[0]!==''&&r.cells?.[0]!=null&&Number.isFinite(Number(r.cells[0]))?Number((Number(r.cells[0])*factor).toFixed(6)):r.cells?.[0]}}));
+ cells['2:2']='Almond Cookies — Small';cells['4:6']='280 small cookies';
+ return {...source,cells,added_rows,removed_rows:[...(source.removed_rows||[])]};
+}
 function state(sheet){
+ if(sheet?.component_id===jcAlmondSmallId)return jcAlmondSmallState(sheet);
  if(sheet.boatFactor)return jcBoatState(sheet);
  if(sheet.appetizerBatchId||jcHotServing(sheet))return {cells:{},added_rows:[],removed_rows:[],version:0};
  const g=mushroomMaster(sheet);
@@ -10565,6 +10577,7 @@ function dumplingCountYield(sheet,raw){
 }
 function rendered(sheet,row,col,cell){if(jcGarlicPairIds.has(sheet?.component_id)&&[0,1].includes(Number(col))&&ingredientRow(sheet,row)&&productForRow(sheet,row).code==='P6791'){const m=jcGarlicEffective(sheet);if(m)return Number(col)===0?fmt(m.q):m.unit;}const v=jcRenderedRaw(sheet,row,col,cell);return typeof v==='string'?v.replace(/\s*\(estimated\)/gi,'').replace(/^EST\.\s*TARGET:/i,'TARGET:').replace(/^EST\.\s*DOUGH YIELD/i,'TARGET DOUGH YIELD'):v;}
 function jcRenderedRaw(sheet,row,col,cell){
+ if(sheet.component_id===jcAlmondSmallId&&isYield(sheet,row,col))return '280 small cookies';
  if(jcMushroomCode(sheet)&&Number(row)===6&&Number(col)===6&&!String(cellValue(sheet,row,col)??'').trim())return '';
  const turn=jcTurnoverSpec(sheet);
  if(turn&&isYield(sheet,row,col)&&[turn.order,turn.batch,turn.dough,turn.filling].includes(sheet.component_id)){const n=yieldValue(sheet);return n?String(n)+' pieces':'';}
@@ -11582,6 +11595,7 @@ function dependencyReport(sheet){
  const result=computeDependencyReport(sheet);jcReportCache.set(key,result);return result;
 }
 function computeDependencyReport(sheet){
+ if(sheet.component_id===jcAlmondLargeId){const reg=registry(),group=matchingMasters(sheet),small=reg.sheets.find(s=>s.component_id===jcAlmondSmallId);return {group,found:small?[{sheet:small,depth:1,kind:'Shared full-batch formula — 280 small cookies'}]:[],ambiguous:[]};}
  if([jcDumplingSauceId,jcVegetarianSauceId].includes(sheet.component_id)){
   const reg=registry(),group=matchingMasters(sheet),found=new Map();
   const candidates=[...reg.sheets,...reg.sheets.filter(x=>jcSauceSteam.has(x.component_id)).map(jcPanFriedVariant)];
@@ -11727,7 +11741,7 @@ async function refreshPorkJellyNow(){
  return (drafts.data||[]).find(d=>d.component_id===id);
 }
 async function saveNow(sheet,obj){
- if(sheet.variantServing)throw Error('Fixed linked menu variation: edit the shared supporting recipe instead.');
+ if(sheet.variantServing||sheet.component_id===jcAlmondSmallId)throw Error('Fixed linked recipe: edit the shared production master instead.');
  if(!canEdit())throw Error('Authorized editing session required');
  jcSyncGarlicDraft(sheet,obj);
  const payload={...obj,updated_at:new Date().toISOString()};
@@ -12241,6 +12255,7 @@ window.JCRecipeAdvanced={
  panFriedVariant:jcPanFriedVariant,
  setProtectedMain:id=>{protectedMain=id||null;},
  setMainDish:id=>{activeMainDish=id||null;},
+ almondLargeYield:s=>s?.component_id===jcAlmondLargeId?yieldValue(s):null,
  load,render,addRow,searchIngredient,linkedMasterTabs,removeRow,restoreRows,publish,publishVegetableGarlic:jcPublishVegetableGarlic,changeCode,scaleBatch,print,groupConvert,flushPending,formatNumber:fmt,
  build:'20261127-compact61',refreshPorkJelly,
  get selectedRow(){return A.selectedRow},
@@ -12276,7 +12291,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=119;
+const JC_COMPACT_BUILD=120;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -12402,7 +12417,7 @@ function jcComboExport(r){
  const url=URL.createObjectURL(new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='Jeng_Chi_Appetizer_Combo_POS_Mapping_REVIEW.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
-const sourceSheet=r=>{if(!r)return null;if(r.id==='cd6f18bf-35a2-4580-a12b-e2c2d28f06d4')return sourceSheets().find(s=>s.component_id==='42b34589-7249-58e8-b1b6-93fc221f0832')||null;if(r.id==='${boat}')return sourceSheets().find(s=>s.component_id==='${chicken}')||null;if(r.id==='cb3dc74e-d5d2-422c-9f36-37ca58fd4d0d')return sourceSheets().find(s=>s.component_id==='a6e61cec-1b57-5137-a314-53899033bc59')||null;if(norm(r.name)==='hot pot sticker'){const order=sourceSheets().find(s=>s.component_id==='a4177efb-cf7f-570d-8a0a-08306074ba16');if(order)return {...order,yield:'10 pieces',variantServing:10};}if(appetizerOrderComponents[r.id])return sourceSheets().find(s=>s.component_id===appetizerOrderComponents[r.id])||null;if(r.id==='e169b84c-2d3d-4bcb-935d-fcd816e59912')return sourceSheets().find(s=>s.component_id==='b83f2233-25d6-59b4-8d6d-f500436d2ab2')||null;const linked=secretLink(r);if(linked)return sourceSheets().find(s=>s.component_id===secretSourceComponents[linked.child_recipe_id])||null;const a=sourceSheets();const byFile=a.filter(s=>filenameName(s.file||s.workbook_name)===r.normalized_name);return byFile.find(s=>norm(s.name)===r.normalized_name)||a.find(s=>norm(s.name)===r.normalized_name)|| (byFile.length===1?byFile[0]:null);};
+const sourceSheet=r=>{if(!r)return null;if(r.id==='ed7f5437-8ebc-45a9-a0e5-7e3bd088cae5')return sourceSheets().find(s=>s.component_id==='3c662ea6-0006-5bac-8b10-3348877d1898')||null;if(r.id==='cd6f18bf-35a2-4580-a12b-e2c2d28f06d4')return sourceSheets().find(s=>s.component_id==='42b34589-7249-58e8-b1b6-93fc221f0832')||null;if(r.id==='${boat}')return sourceSheets().find(s=>s.component_id==='${chicken}')||null;if(r.id==='cb3dc74e-d5d2-422c-9f36-37ca58fd4d0d')return sourceSheets().find(s=>s.component_id==='a6e61cec-1b57-5137-a314-53899033bc59')||null;if(norm(r.name)==='hot pot sticker'){const order=sourceSheets().find(s=>s.component_id==='a4177efb-cf7f-570d-8a0a-08306074ba16');if(order)return {...order,yield:'10 pieces',variantServing:10};}if(appetizerOrderComponents[r.id])return sourceSheets().find(s=>s.component_id===appetizerOrderComponents[r.id])||null;if(r.id==='e169b84c-2d3d-4bcb-935d-fcd816e59912')return sourceSheets().find(s=>s.component_id==='b83f2233-25d6-59b4-8d6d-f500436d2ab2')||null;const linked=secretLink(r);if(linked)return sourceSheets().find(s=>s.component_id===secretSourceComponents[linked.child_recipe_id])||null;const a=sourceSheets();const byFile=a.filter(s=>filenameName(s.file||s.workbook_name)===r.normalized_name);return byFile.find(s=>norm(s.name)===r.normalized_name)||a.find(s=>norm(s.name)===r.normalized_name)|| (byFile.length===1?byFile[0]:null);};
 function sourceForCandidate(c){const a=sourceSheets();return a.filter(s=>norm(s.name)===c.key).sort((x,y)=>String(x.file).localeCompare(String(y.file)));}
 function statusOf(r){if(r?.status==='PUBLISHED')return 'published';if(hasDraft(r?.id))return 'draft';if(sourceSheet(r))return 'review';return 'pending';}
 function statusHTML(r){let t=statusOf(r);return `<span class="je-status ${t}"><span class="dot"></span>${t==='published'?'Published v'+r.published_version:t==='draft'?'Draft prepared':t==='review'?'Source review':'Source pending'}</span>`;}
@@ -12581,7 +12596,7 @@ function jcPackagePage(r){
  if(isCookie&&o.conditional){
  detail='<div class="je-alert info">A + G = '+H(total)+' cookies ('+H(o.group_quantity)+' dozen). A = Almond Cookies; G = Ginger Short Bread. Any mix; only the actual selected quantities are allocated.</div><p>Use the corresponding cookie recipe per selected quantity. Regular Almond Cookies and the existing Ginger Lemon Cookies are confirmed. Use only the actual selected quantities.</p><div class="je-toolbar"><button class="je-button secondary" data-jade-tab="jade:cookie-a">Almond Cookies</button><button class="je-button secondary" data-jade-tab="jade:cookie-g">Ginger Short Bread</button></div>';
  }else if(isCookie&&raw.length){
- const denom=Number(o.batch_yield||(o.key==='cookie-a'?80:1));
+ const denom=Number(o.key==='cookie-a'&&c.source?.component_id==='3c662ea6-0006-5bac-8b10-3348877d1898'?window.JCRecipeAdvanced?.almondLargeYield?.(c.source)||80:o.batch_yield||(o.key==='cookie-a'?80:1));
  if(!Number.isFinite(denom)||denom<=0){detail='<div class="je-alert warning">Cookie batch yield is unavailable.</div>';}
  else{
  const alloc=n=>raw.map(x=>cell(x.q===''||x.q==null||!Number.isFinite(Number(x.q))?'Pending':fmt(Number(x.q)*n/denom),x.unit,x.name,x.code)).join('');
@@ -12867,6 +12882,7 @@ function jcBoatContext(r,all){
  return {file:source.file,sheets,main,active:sheets.find(x=>x.id===state.wbSheet)||main,nativeSheetCount:sheets.length};
 }
 function workbookContext(r){
+ if(r?.id==='ed7f5437-8ebc-45a9-a0e5-7e3bd088cae5'){const all=sourceSheets(),raw=all.find(s=>s.component_id==='3c662ea6-0006-5bac-8b10-3348877d1898'),small=all.find(s=>s.component_id==='c4702027-c000-4000-8000-000000000001');const main=raw?{...raw,sheet:'Almond Cookies — Large'}:null;const sheets=[main,small].filter(Boolean);return {file:main?.file||null,sheets,main,active:sheets.find(s=>s.id===state.wbSheet)||main,nativeSheetCount:sheets.length};}
  if(r?.id==='ff7820b3-1e71-4337-9c70-1c0de12e500c'){const all=sourceSheets(),main=all.find(x=>x.component_id==='bde2e9fb-be76-5123-90f6-8b275053666f');if(!main)return {sheets:[],main:null,active:null,file:null};const ids=['3d0578ab-e00a-59f2-b441-8caa4b20d41b','23673891-8243-5e91-a672-c1003757fd0c','c4702027-b000-4000-8000-000000000001'],sheets=[main,...ids.map(id=>all.find(x=>x.component_id===id&&x.file===main.file)||all.find(x=>x.component_id===id)).filter(Boolean)];return {file:main.file,sheets,main,active:sheets.find(x=>x.id===state.wbSheet)||main,nativeSheetCount:sheets.length};}
  if(r?.id===JC_BOAT_ID)return jcBoatContext(r,sourceSheets());
  if(r?.id==='9a377d09-9767-4e36-b336-632254582b95')return jcSeafoodNoodleContext(r,sourceSheets());
@@ -12921,6 +12937,7 @@ function workbookContext(r){
 let jcRenderedWorkbookContext=null;
 function jcMushroomTabName(name){const s=String(name||'');if(/^(?:dried|shiitake|shitake) mushroom prep$/i.test(s.trim()))return 'Dried Mushroom Prep';if(/^(?:fungus|wood ear) mushroom prep$/i.test(s.trim()))return 'Fungus Mushroom Prep';return s;}
 function jcMainRecipeTabLabel(r,x,sheets){
+ if(r?.id==='ed7f5437-8ebc-45a9-a0e5-7e3bd088cae5')return 'Almond Cookies — Large';
  if(r?.id==='cd6f18bf-35a2-4580-a12b-e2c2d28f06d4')return 'American Broccoli — Small with Garlic';
  if(r?.menu_category==='Mooncakes')return jcMooncakeDisplayName(r.name);
  const name=String(r?.name||x?.name||x?.sheet||'Recipe'),size=String(x?.sheet||'').trim();
@@ -12942,13 +12959,13 @@ function workbookPage(){
  const seafoodDish=r.id==='9a377d09-9767-4e36-b336-632254582b95',mustardDish=r.id==='2a477b33-d39d-4900-bdc9-fdd765bfcda4'||seafoodDish;
  const mustardBatches=new Set(['841e4231-7ff0-58e5-8bb9-08f15760e70a','eaeb2f88-3234-565d-81fa-7b20a708c917','234ac42f-09fc-59c2-a082-912755e0a5e0','ae91dc36-7d9f-5619-a11d-de26c97751cd']);
  if(seafoodDish)for(const id of ['b7d667eb-ff60-5ad9-b072-816ad4173447','a67038c7-8808-5c6a-b4aa-ad0450ccb372','984abbba-1a76-516a-8e46-1dbe18f92eee','00343328-cfd5-58bb-b52f-c2de52ed09f7','23673891-8243-5e91-a672-c1003757fd0c'])mustardBatches.add(id);
- const poultryDish=r.menu_category==='Poultry'||r.id===JC_BOAT_ID,broccoliDish=r.id==='cd6f18bf-35a2-4580-a12b-e2c2d28f06d4',roleDish=mustardDish||poultryDish||broccoliDish; const activeBatch=roleDish&&s?.id!==c.main?.id&&(broccoliDish||poultryDish||mustardBatches.has(s?.component_id)),activeMain=roleDish&&s?.id===c.main?.id;
+ const almondDish=r.id==='ed7f5437-8ebc-45a9-a0e5-7e3bd088cae5',poultryDish=r.menu_category==='Poultry'||r.id===JC_BOAT_ID,broccoliDish=r.id==='cd6f18bf-35a2-4580-a12b-e2c2d28f06d4',roleDish=mustardDish||poultryDish||broccoliDish; const activeBatch=roleDish&&s?.id!==c.main?.id&&(broccoliDish||poultryDish||mustardBatches.has(s?.component_id)),activeMain=roleDish&&s?.id===c.main?.id;
  const activeRole=activeMain?(r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe'?'MASTER PREPARATION':'MAIN DISH · INDIVIDUAL SERVING'):activeBatch?(poultryDish&&/seasoning/i.test(s?.sheet||'')?'SUPPORTING PREPARATION':'PRODUCTION BATCH'):roleDish?'LINKED SUB-RECIPE':'';
- ordered.forEach((x,index)=>{const main=x.id===c.main?.id;html+='<button role="tab" aria-selected="'+(x.id===s?.id)+'" class="je-tab-recipe '+(main?'je-tab-main':'je-tab-sub je-tab-palette-'+(index%5))+' '+(x.id===s?.id?'active':'')+'" data-wb-sheet="'+H(x.id)+'" title="'+H(main?(r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe'?'Shared production master':'Main finished dish'):(broccoliDish||poultryDish||mustardDish&&mustardBatches.has(x.component_id))?'Supporting preparation':'Supporting sub-recipe')+'"><i class="fa-solid '+(main?'fa-crown':'fa-link')+'"></i> '+H(main?jcMainRecipeTabLabel(r,x,c.sheets):x.component_id==='8fdca8a6-bd18-5884-9003-576c67565eb0'?'Spicy Vegetarian Cold Noodle':x.component_id==='8fcf589a-92b5-5c7f-abcb-f2c91cbf2857'?'Chicken Cold Noodle':x.component_id==='45995ac6-b065-5458-8849-e20525f2c464'?'Boiled Cabbage Prep 10-6':x.component_id==='f7b22836-5ff2-539a-b11e-c803b77bfd1f'?'Boiled Cabbage Prep 40-25':x.component_id==='a6e61cec-1b57-5137-a314-53899033bc59'?'Wonton in Spicy Sauce — 8 PCS':x.component_id==='151bd190-98cf-59a4-84b4-79d423b3e51a'?'Wonton Production Batch':/^Boiled Napa Prep\b/i.test(x.sheet)?'Boiled Napa Prep':x.component_id==='7ac0962c-6b81-5f67-a1ba-a895ed7db52c'?'Hot Pot Sticker Filling':(r.menu_category==='Mooncakes'?jcMooncakeDisplayName(x.sheet):jcMushroomTabName(x.sheet)))+(main?'<span class="je-tab-main-label">'+(r.id==='35a336bd-a97e-466d-b6a8-45d1ce39cb9f'||r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe'?'PRODUCTION MASTER':'MAIN DISH')+'</span>':(broccoliDish||poultryDish||mustardDish&&mustardBatches.has(x.component_id))?'<span class="jc-production-batch-label">'+(poultryDish&&/seasoning/i.test(x.sheet||'')?'PREP':'BATCH')+'</span>':'')+'</button>';});
+ ordered.forEach((x,index)=>{const main=x.id===c.main?.id;html+='<button role="tab" aria-selected="'+(x.id===s?.id)+'" class="je-tab-recipe '+(main?'je-tab-main':'je-tab-sub je-tab-palette-'+(index%5))+' '+(x.id===s?.id?'active':'')+'" data-wb-sheet="'+H(x.id)+'" title="'+H(main?(r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe'?'Shared production master':'Main finished dish'):(broccoliDish||poultryDish||mustardDish&&mustardBatches.has(x.component_id))?'Supporting preparation':'Supporting sub-recipe')+'"><i class="fa-solid '+(main?'fa-crown':'fa-link')+'"></i> '+H(main?jcMainRecipeTabLabel(r,x,c.sheets):x.component_id==='8fdca8a6-bd18-5884-9003-576c67565eb0'?'Spicy Vegetarian Cold Noodle':x.component_id==='8fcf589a-92b5-5c7f-abcb-f2c91cbf2857'?'Chicken Cold Noodle':x.component_id==='45995ac6-b065-5458-8849-e20525f2c464'?'Boiled Cabbage Prep 10-6':x.component_id==='f7b22836-5ff2-539a-b11e-c803b77bfd1f'?'Boiled Cabbage Prep 40-25':x.component_id==='a6e61cec-1b57-5137-a314-53899033bc59'?'Wonton in Spicy Sauce — 8 PCS':x.component_id==='151bd190-98cf-59a4-84b4-79d423b3e51a'?'Wonton Production Batch':/^Boiled Napa Prep\b/i.test(x.sheet)?'Boiled Napa Prep':x.component_id==='7ac0962c-6b81-5f67-a1ba-a895ed7db52c'?'Hot Pot Sticker Filling':(r.menu_category==='Mooncakes'?jcMooncakeDisplayName(x.sheet):jcMushroomTabName(x.sheet)))+(main?'<span class="je-tab-main-label">'+(almondDish||r.id==='35a336bd-a97e-466d-b6a8-45d1ce39cb9f'||r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe'?'PRODUCTION MASTER':'MAIN DISH')+'</span>':(broccoliDish||poultryDish||mustardDish&&mustardBatches.has(x.component_id))?'<span class="jc-production-batch-label">'+(poultryDish&&/seasoning/i.test(x.sheet||'')?'PREP':'BATCH')+'</span>':'')+'</button>';});
  html+='</div><div class="je-wb-clean-toolbar"><div><strong>'+H(r.menu_category==='Mooncakes'?jcMooncakeDisplayName(activeMain?r.name:s?.sheet||r.name):roleDish&&!activeMain?jcMushroomTabName(s?.sheet)||r.name:r.name)+'</strong>'+(activeRole?'<span class="jc-active-recipe-role '+(activeMain?'jc-role-main':'jc-role-batch')+'">'+H(activeRole)+'</span>':'')+' <span style="font-size:10px;color:#64748b;margin-left:6px" title="Website release, chronological saved-data revision (epoch milliseconds), and latest loaded recipe-data timestamp (UTC)">'+jcCompactMarkup()+'</span></div><div class="je-wb-toolbar-actions"><button type="button" class="je-button secondary" data-jc-library-audit="1" title="Download library-wide yield and dependency audit"><i class="fa-solid fa-list-check"></i> Library audit</button><button type="button" class="je-button secondary" data-go="menu" aria-label="Return to restaurant menu" title="Restaurant menu"><i class="fa-solid fa-house"></i></button><button type="button" class="je-button secondary" data-wb-details="1" title="Recipe controls" aria-label="Recipe controls"><i class="fa-solid fa-sliders"></i></button><span id="jeWorkbookSave" class="jc-autosave ready" role="status" aria-live="polite"><i class="fa-solid fa-cloud"></i> '+(writable()?'Auto-save ready':'Read-only worksheet')+'</span><button class="je-button secondary" data-wb-main="1" title="Main recipe" aria-label="Main recipe"><i class="fa-solid fa-crown"></i></button></div></div>';
  
  html+='<div class="je-wb-actionbar"><div class="je-wb-action-left">';
- if(writable()&&!(r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe')&&r.id!==JC_BOAT_ID&&!poultryDish&&!broccoliDish&&!jcSoupSpecs[r.id]&&!['pork shrimp wonton soup','vegan spinach soup','clear broth beef soup','dark broth beef soup','pork mustard tuber noodles soup','spicy seafood medley noodle soup'].includes(r.normalized_name)&&r.id!=='cb3dc74e-d5d2-422c-9f36-37ca58fd4d0d'&&!secretLink(r)&&s&&s.file===c.file&&!s.menuPackage&&!c.main?.menuPackage&&c.sheets.length>1&&s.id!==c.main?.id)html+='<button class="je-button gold" data-w-main-pick="'+H(s.id)+'"><i class="fa-solid fa-crown"></i> Set as Main Dish</button>';
+ if(writable()&&!(r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe')&&r.id!==JC_BOAT_ID&&!poultryDish&&!broccoliDish&&!almondDish&&!jcSoupSpecs[r.id]&&!['pork shrimp wonton soup','vegan spinach soup','clear broth beef soup','dark broth beef soup','pork mustard tuber noodles soup','spicy seafood medley noodle soup'].includes(r.normalized_name)&&r.id!=='cb3dc74e-d5d2-422c-9f36-37ca58fd4d0d'&&!secretLink(r)&&s&&s.file===c.file&&!s.menuPackage&&!c.main?.menuPackage&&c.sheets.length>1&&s.id!==c.main?.id)html+='<button class="je-button gold" data-w-main-pick="'+H(s.id)+'"><i class="fa-solid fa-crown"></i> Set as Main Dish</button>';
  if(writable()&&!s?.variantServing&&!['ed76c6af-e042-5950-9e58-322c394efd1c','44dd873a-4ab3-5561-b924-089dd50225ca'].includes(s?.component_id)&&!(r.normalized_name==='vegan spinach soup'&&['69e52b56-537a-59aa-aac8-76594fa260fa','3d14f345-0e29-59ba-b7fd-07f6a1f5eb88'].includes(s?.component_id))){
  if(!calculated&&s?.component_id!=='e36c54aa-9425-50d4-bb59-b057369b8f47'){
  html+='<button class="je-button secondary" data-wb-add="1"><i class="fa-solid fa-plus"></i> Add ingredient / Search</button>';
