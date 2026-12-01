@@ -7140,10 +7140,10 @@ function jcCookieRawWeight(src){
 function jcBlueberryRetailState(sheet){
  const src=(bridge()?.getLibrary()?.sheets||[]).find(x=>x.component_id===sheet.blueberryBatchId);
  if(!src)return {cells:{},added_rows:[],removed_rows:[]};
- const st=state(src),n=jcCookieBatchCount(src),cells={...st.cells},divide=q=>q!==''&&q!=null&&Number.isFinite(Number(q))&&n>0?Number((Number(q)/n).toFixed(8)):'';
+ const st=state(src),n=jcCookieBatchCount(src),cells={...st.cells},factor=sheet.cookieBagSpec?.cookies_per_package||1,divide=q=>q!==''&&q!=null&&Number.isFinite(Number(q))&&n>0?Number((Number(q)*factor/n).toFixed(8)):'';
  for(const row of src.rows||[]){if(!ingredientRow(src,row.r))continue;const q=cellValue(src,row.r,0);cells[k(row.r,0)]=divide(q);}
  const added_rows=(st.added_rows||[]).map(r=>({...r,cells:{...r.cells,0:divide(r.cells?.[0])}}));
- cells['2:2']=sheet.name;cells['4:6']='1 cookie';cells['4:1']='1 retail cookie';
+ cells['2:2']=sheet.name;cells['4:6']=sheet.cookieBagSpec?'1 bag':'1 cookie';cells['4:1']=sheet.cookieBagSpec?factor+' cookies per bag':sheet.cookiePortionOnly?'1 cookie — portion costing':'1 retail cookie';
  return {...st,cells,added_rows,removed_rows:[...(st.removed_rows||[])]};
 }
 function state(sheet){
@@ -10219,7 +10219,7 @@ function jcShrimpFillingWeight(){
  return sum/count;
 }
 function cellValue(sheet,row,col){
- if(sheet.assembly_items&&Number(row)===4&&Number(col)===6)return sheet.yield;if(sheet.blueberryBatchId){if(Number(row)===2&&Number(col)===2)return sheet.name;if(Number(row)===4&&Number(col)===6)return '1 cookie';if(Number(row)===4&&Number(col)===1)return '1 retail cookie';}
+ if(sheet.assembly_items&&Number(row)===4&&Number(col)===6)return sheet.yield;if(sheet.blueberryBatchId){if(Number(row)===2&&Number(col)===2)return sheet.name;if(Number(row)===4&&Number(col)===6)return sheet.cookieBagSpec?'1 bag':'1 cookie';if(Number(row)===4&&Number(col)===1)return sheet.cookieBagSpec?sheet.cookieBagSpec.cookies_per_package+' cookies per bag':sheet.cookiePortionOnly?'1 cookie — portion costing':'1 retail cookie';}
  if(sheet.almondBatchId){const rr=Number(row),cc=Number(col),spec=sheet.retail_spec;if(rr===2&&cc===2)return sheet.name;if(rr===4&&cc===6)return '1 bag';if(rr===4&&cc===0)return '$'+Number(spec.price).toFixed(2);if(rr===4&&cc===1)return spec.cookies_per_package+' '+(spec.cookies_per_package===1?'cookie':'cookies')+' per bag';}
  if([jcAlmondLargeId,jcAlmondSmallId].includes(sheet.component_id)&&Number(row)===4&&Number(col)===1)return sheet.component_id===jcAlmondSmallId?'8 cookies per bag':'1 cookie per bag';
  if(sheet.component_id==='ac0e8745-a5df-5355-97d6-876f2f9ade95'&&Number(row)===6&&[4,6].includes(Number(col))){const o=jcTurnoverSource('cfd30b44-d0d3-531e-881b-25eda94226d5'),q=yieldValue(sheet),pcs=o?Number(cellValue(o,8,0)):0,sz=o?Number(cellValue(o,9,0)):0;if(!(q>0&&pcs>0))return '';const orders=Math.floor(q/pcs);return Number(col)===4?orders:sz>0?orders*sz:'';}
@@ -10618,9 +10618,11 @@ function dumplingCountYield(sheet,raw){
 }
 function rendered(sheet,row,col,cell){if(jcGarlicPairIds.has(sheet?.component_id)&&[0,1].includes(Number(col))&&ingredientRow(sheet,row)&&productForRow(sheet,row).code==='P6791'){const m=jcGarlicEffective(sheet);if(m)return Number(col)===0?fmt(m.q):m.unit;}const v=jcRenderedRaw(sheet,row,col,cell);return typeof v==='string'?v.replace(/\s*\(estimated\)/gi,'').replace(/^EST\.\s*TARGET:/i,'TARGET:').replace(/^EST\.\s*DOUGH YIELD/i,'TARGET DOUGH YIELD'):v;}
 function jcRenderedRaw(sheet,row,col,cell){
+ if(sheet.cookieProductionBatch&&sheet.retail_spec?.package_unit==='bag'&&Number(row)===4&&Number(col)===1){const n=jcCookieBatchCount(sheet),p=Number(sheet.retail_spec.cookies_per_package);if(n>0&&p>0)return p+' cookies per bag; '+Math.floor(n/p)+' complete bags; '+(n%p)+' remaining cookies';}
  if(sheet.cookieProductionBatch&&isYield(sheet,row,col)){const raw=String(cellValue(sheet,row,col)??'').trim();if(/^\d+(?:\.\d+)?$/.test(raw))return raw+' cookies';if(/^\d+\s*[-–]\s*\d+$/.test(raw))return raw+' cookies';}
  if(sheet.assembly_items&&isYield(sheet,row,col))return sheet.yield;
  if(sheet.assembly_items&&Number(col)===4&&Number(row)>=8){const item=sheet.assembly_items.find(x=>x.row===Number(row));if(item){const src=preparedSource(sheet,item.code);return src?jcCookieRawWeight(src):'Pending';}}
+ if(sheet.cookieBagSpec&&isYield(sheet,row,col))return '1 bag / '+sheet.cookieBagSpec.cookies_per_package+' cookies';
  if(sheet.blueberryBatchId&&isYield(sheet,row,col))return '1 cookie';
  if(sheet.almondBatchId&&isYield(sheet,row,col))return '1 bag / '+sheet.retail_spec.cookies_per_package+' '+(sheet.retail_spec.cookies_per_package===1?'pc':'pcs');
  if((sheet.almondBatchId||[jcAlmondLargeId,jcAlmondSmallId].includes(sheet.component_id))&&Number(row)===4&&Number(col)===1)return cellValue(sheet,row,col);
@@ -12343,7 +12345,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=126;
+const JC_COMPACT_BUILD=127;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -12966,7 +12968,7 @@ function jcCookiePackContext(r){
  const mkOne=m=>{const b=get(m[1]),one=m[3]?get(m[3],b?.file):null;if(!b)return null;return {...(one||b),id:one?.id||b.id+'-one',component_id:one?.component_id||b.component_id+'-one',rows:b.rows.map(r=>({...r,c:r.c.map(c=>{const {f,...rest}=c;return rest;})})),ingredients:b.ingredients,merges:b.merges,heights:b.heights,widths:b.widths,max_row:b.max_row,name:m[2],sheet:m[2],blueberryBatchId:b.component_id,variantServing:1,yield:'1 cookie',bakeryInstructionScope:true,prep_instructions:one?.prep_instructions||['Select one completely cooled, intact cookie from the linked production batch. Inspect, serve individually or transfer to the specified assortment. Record actual finished weight.']};};
  const pack=jcCookiePackIds[r?.id];let main,sheets;
  if(pack){const raw=get(pack);if(!raw)return null;main={...raw,variantServing:1,bakeryInstructionScope:true};const chosen=(raw.assembly_items||[]).map(i=>jcCookieMasterSpecs.find(m=>m[1]===i.component_id)).filter(Boolean);sheets=[main,...chosen.flatMap(m=>[mkBatch(m),...mkDeps(m)])];}
- else {const m=jcCookieMasterSpecs.find(m=>m[0]===r?.id);if(!m)return null;main=mkOne(m);if(!main)return null;sheets=[main,mkBatch(m),...mkDeps(m)];}
+ else {const m=jcCookieMasterSpecs.find(m=>m[0]===r?.id);if(!m)return null;main=mkOne(m);if(!main)return null;const batch=mkBatch(m),spec=batch?.retail_spec;if(m[0]==='3bf16841-9710-43a2-b3bb-d12779c3c847'&&spec?.package_unit==='bag'&&spec.cookies_per_package>0){const one={...main,cookiePortionOnly:true};main={...main,id:main.id+'-bag',component_id:main.component_id+'-bag',name:spec.name,sheet:spec.name,cookieBagSpec:spec,yield:'1 bag',prep_instructions:spec.instructions};sheets=[main,batch,one,...mkDeps(m)];}else{sheets=[main,batch,...mkDeps(m)];}}
  sheets=[...new Map(sheets.filter(Boolean).map(x=>[x.component_id,x])).values()];return {file:main.file,sheets,main,active:sheets.find(x=>x.id===state.wbSheet)||main,nativeSheetCount:sheets.length};
 }
 function workbookContext(r){
@@ -13036,6 +13038,7 @@ function workbookContext(r){
 let jcRenderedWorkbookContext=null;
 function jcMushroomTabName(name){const s=String(name||'');if(/^(?:dried|shiitake|shitake) mushroom prep$/i.test(s.trim()))return 'Dried Mushroom Prep';if(/^(?:fungus|wood ear) mushroom prep$/i.test(s.trim()))return 'Fungus Mushroom Prep';return s;}
 function jcMainRecipeTabLabel(r,x,sheets){
+ if(x?.cookieBagSpec)return x.name;
  if(r?.id==='ed7f5437-8ebc-45a9-a0e5-7e3bd088cae5')return x.sheet;
  if(r?.id==='cd6f18bf-35a2-4580-a12b-e2c2d28f06d4')return 'American Broccoli — Small with Garlic';
  if(r?.menu_category==='Mooncakes')return jcMooncakeDisplayName(r.name);
