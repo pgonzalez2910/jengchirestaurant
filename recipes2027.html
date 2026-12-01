@@ -10563,8 +10563,9 @@ function dumplingCountYield(sheet,raw){
  if(/\b(dough|jelly|stock|broth|oil|lard|grease|prep|trim|blend|sauce)\b/i.test(name))return false;
  return isProtected(sheet)||/\bfilling\b/i.test(name)||/\bdumplings?\b/i.test(name);
 }
-function rendered(sheet,row,col,cell){
- if(jcMushroomCode(sheet)&&Number(row)===6&&Number(col)===6&&!String(cellValue(sheet,row,col)??'').trim()){const y=measuredYield(sheet);return y?y.q+' '+y.unit+' (estimated)':'';}
+function rendered(sheet,row,col,cell){const v=jcRenderedRaw(sheet,row,col,cell);return typeof v==='string'?v.replace(/\s*\(estimated\)/gi,'').replace(/^EST\.\s*TARGET:/i,'TARGET:').replace(/^EST\.\s*DOUGH YIELD/i,'TARGET DOUGH YIELD'):v;}
+function jcRenderedRaw(sheet,row,col,cell){
+ if(jcMushroomCode(sheet)&&Number(row)===6&&Number(col)===6&&!String(cellValue(sheet,row,col)??'').trim())return '';
  const turn=jcTurnoverSpec(sheet);
  if(turn&&isYield(sheet,row,col)&&[turn.order,turn.batch,turn.dough,turn.filling].includes(sheet.component_id)){const n=yieldValue(sheet);return n?String(n)+' pieces':'';}
  if(turn&&Number(col)===6&&[5,6].includes(Number(row))&&[turn.order,turn.batch,turn.dough].includes(sheet.component_id)){
@@ -11182,7 +11183,7 @@ function jcSoupAuditYield(sheet,requestedUnit){
 function jcTigerShrimpYield(sheet,requestedUnit=''){
  const unit={'b0ad1481-2af3-52d8-bec0-323203326cfc':'each','6e63f300-3589-518e-a512-9557143a5717':'oz','ec754785-1844-589c-a921-259de971dd11':'cup','c353f8e7-8450-5983-a49d-537e5df227dc':'lb'}[sheet.component_id];
  if(!unit)return undefined;
- const actual=String(cellValue(sheet,6,6)??'').trim(),target=String(cellValue(sheet,4,6)??'').trim(),p=jcAuditParse(actual||target,unit);if(!p)return null;
+ const actual=String(cellValue(sheet,6,6)??'').trim(),target=String(cellValue(sheet,4,6)??'').trim(),p=jcAuditParse(actual||target,unit==='cup'&&/\b(?:oz|lb)\b/i.test(target)?'oz':unit);if(!p)return null;
  if(unit==='each')return p.unit==='each'&&Number.isInteger(p.q)?{...p,estimated:!actual}:null;
  if(unit==='cup'){
   if(['oz','lb'].includes(jcAuditUnit(requestedUnit))&&['cup','fl oz','qt','gal','pt'].includes(p.unit)){const q=jcAuditMass(p,1.0);return q>0?{q,unit:'oz',estimated:true}:null;}
@@ -11190,7 +11191,15 @@ function jcTigerShrimpYield(sheet,requestedUnit=''){
  }else if(!['oz','lb'].includes(p.unit))return null;
  return {...p,estimated:!actual};
 }
+const jcSoftTofuIds=new Set(['9ab9e6d8-73d4-5ffd-bf0f-bd2d95a07417','e9ce8b66-2fe4-5004-a83b-2129d046e03e']);
+function jcSoftTofuYield(sheet,requestedUnit=''){
+ if(!jcSoftTofuIds.has(sheet?.component_id))return undefined;
+ const actual=String(cellValue(sheet,6,6)??'').trim(),target=jcAuditParse(cellValue(sheet,4,6),'oz');
+ if(jcAuditUnit(requestedUnit)==='portion'){if(!target||!['oz','lb'].includes(target.unit))return null;return {q:jcAuditMass(target,1)/12,unit:'portion',estimated:true};}
+ const p=actual?jcAuditParse(actual,'oz'):target;return p&&['oz','lb'].includes(p.unit)?{...p,estimated:!actual}:null;
+}
 function measuredYield(sheet,requestedUnit=''){
+ const tofuYield=jcSoftTofuYield(sheet,requestedUnit);if(tofuYield!==undefined)return tofuYield;
  const tigerYield=jcTigerShrimpYield(sheet,requestedUnit);if(tigerYield!==undefined)return tigerYield;
  if(sheet?.component_id==='c4702027-b000-4000-8000-000000000001'){const actual=String(cellValue(sheet,6,6)??'').trim(),raw=actual||String(cellValue(sheet,4,6)??'').trim(),p=jcAuditParse(raw,'qt');return p&&['qt','gal','cup','cups','pt','fl oz'].includes(p.unit)?{...p,estimated:!actual}:null;}
  if(sheet?.component_id==='3d0578ab-e00a-59f2-b441-8caa4b20d41b'){const p=jcAuditParse(String(cellValue(sheet,4,6)??''),'oz');return p?.unit==='oz'?{...p,estimated:true}:null;}
@@ -11290,6 +11299,7 @@ function livePrepBreakdown(sheet){
   if(!y){issue(line,'Finished batch yield is missing or has no usable unit',src);return;}
   if(!cv){issue(line,'Yield is in '+y.unit+' but portion is in '+line.unit+'; compatible finished weight or volume required',src);return;}
   const ratio=cv.quantity/y.q,lines=liveIngredientLines(src).filter(x=>x.q!==0);
+  if(jcSoftTofuIds.has(src.component_id)&&(src.ingredients||[]).some(i=>i.code==='P1228'&&String(cellValue(src,i.r,0)??'').trim()===''))issue(line,'Frying oil quantity is missing; allocation excludes unrecorded oil',src);
   if(!lines.length){issue(line,'Linked master has no usable ingredient lines',src);return;}
   resolved.add(id);
   groups.push({code:line.code,name:mushroomMaster(src)?.name||src.name,portion:line.q*factor,unit:line.unit,yield:y,depth,lines:lines.map(x=>({...x,q:x.q*ratio}))});
@@ -11314,7 +11324,7 @@ function showLiveBreakdown(sheet){
  if(!result.groups.length&&!result.issues.length){panel?.remove();return;}
  if(!panel){panel=document.createElement('details');panel.id='jcLiveBreakdown';panel.className='jc-dependency-report jc-live-breakdown';grid.closest('.je-wb-scroll')?.before(panel);}
  panel.innerHTML='<summary>Live prepared-ingredient breakdown · '+result.resolvedCount+' calculated'+(result.issues.length?' · '+result.issues.length+' need yield or link review':'')+'</summary><div class="jc-dependency-body"><p>Raw ingredient allocation for the selected recipe. Not additional inventory consumption.</p>'+
- result.groups.map(g=>'<section class="jc-live-prep"><div class="jc-prep-heading"><strong>'+H(g.name)+'</strong><span>'+H(fmt(g.portion)+' '+g.unit)+' used · Batch yield '+H((/^(each|pcs?|pieces?|count|orders?|dumplings?|buns?|eggs?)$/i.test(g.yield.unit)&&Number.isInteger(g.yield.q)?String(g.yield.q):fmt(g.yield.q))+' '+g.yield.unit+(g.yield.estimated?' (estimated)':''))+'</span></div><table><thead><tr><th>Raw / supporting ingredient</th><th>Quantity</th><th>Unit</th></tr></thead><tbody>'+g.lines.map(x=>{const v=breakdownAmount(x.q,x.unit);return '<tr><td>'+H(x.name)+'</td><td>'+H(fmt(v.q))+'</td><td>'+H(v.unit)+'</td></tr>';}).join('')+'</tbody></table></section>').join('')+
+ result.groups.map(g=>'<section class="jc-live-prep"><div class="jc-prep-heading"><strong>'+H(g.name)+'</strong><span>'+H(fmt(g.portion)+' '+g.unit)+' used · '+(g.yield.estimated?'Planning yield ':'Batch yield ')+H((/^(each|pcs?|pieces?|count|orders?|dumplings?|buns?|eggs?)$/i.test(g.yield.unit)&&Number.isInteger(g.yield.q)?String(g.yield.q):fmt(g.yield.q))+' '+g.yield.unit)+'</span></div><table><thead><tr><th>Raw / supporting ingredient</th><th>Quantity</th><th>Unit</th></tr></thead><tbody>'+g.lines.map(x=>{const v=breakdownAmount(x.q,x.unit);return '<tr><td>'+H(x.name)+'</td><td>'+H(fmt(v.q))+'</td><td>'+H(v.unit)+'</td></tr>';}).join('')+'</tbody></table></section>').join('')+
  (result.issues.length?'<div class="jc-prep-review"><strong>Items requiring review</strong>'+result.issues.map(x=>'<div><b>'+H(x.name)+'</b> · '+H(x.code)+'<span>'+H(x.reason)+(x.source?' · Linked worksheet: '+H(x.source):'')+'</span></div>').join('')+'</div>':'')+'</div>';
 }
 function render(sheet,targetId){
@@ -11763,6 +11773,15 @@ function scaledBatchDraft(sheet,to){
  return obj;
 }
 async function setCell(sheet,row,col,value){
+ if((jcSoftTofuIds.has(sheet.component_id)||sheet.component_id==='ec754785-1844-589c-a921-259de971dd11')&&Number(col)===6&&[4,6].includes(Number(row))){
+  const target=Number(row)===4,raw=String(value??'').trim(),p=jcAuditParse(raw,'oz');if((target||raw)&&(!p||!['oz','lb'].includes(p.unit)))throw Error('Enter a positive weight in oz or lb; actual yield may be blank.');
+  const d=currentDraft(sheet);d.cells[k(row,col)]=raw?jcAuditMass(p,1)+' oz':'';await save(sheet,d);return true;
+ }
+ if(sheet.component_id===jcFourQuartChiliId&&Number(row)===6&&Number(col)===6){
+  const raw=String(value??'').trim(),p=jcAuditParse(raw,'qt')||(/^(\d+(?:\.\d+)?)\s*(?:L|liters?)$/i.test(raw)?{q:Number(raw.match(/^\d+(?:\.\d+)?/)[0]),unit:'l'}:null);
+  if(raw&&(!p||!(p.q>0)||!['oz','lb','qt','gal','fl oz','cup','pt','l'].includes(p.unit)))throw Error('Enter a positive actual yield in qt, gal, fl oz, cups, liters, oz or lb; or leave blank.');
+  const d=currentDraft(sheet);if(!raw)d.cells['6:6']='';else if(['oz','lb'].includes(p.unit))d.cells['6:4']=jcAuditMass(p,1);else d.cells['6:6']=groupConvert(p.q,p.unit,'qt','')?.quantity;await save(sheet,d);return true;
+ }
  const mooUnit={"c4702027-9000-4000-8000-000000000002":"qt","c4702027-9000-4000-8000-000000000003":"oz"}[sheet.component_id];if(mooUnit&&Number(col)===6&&[4,6].includes(Number(row))){const raw=String(value??'').trim(),p=jcAuditParse(raw,mooUnit);if(raw&&(!p||![mooUnit,'oz','lb'].includes(p.unit)))throw Error('Enter a positive yield with its unit (oz, lb'+(mooUnit==='qt'?', qt':'')+').');const d=currentDraft(sheet);d.cells[k(row,col)]=raw?p.q+' '+p.unit:'';await save(sheet,d);return true;}
  if(jcMooncakeOutputCodes[sheet.component_id]&&Number(col)===6&&[4,6].includes(Number(row))){const raw=String(value??'').trim(),p=jcAuditParse(raw,'lb');if(raw&&(!p||!['oz','lb'].includes(p.unit)))throw Error('Enter a positive finished weight in lb or oz, or leave blank until measured.');const d=currentDraft(sheet);d.cells[k(row,col)]=raw?p.q+' '+p.unit:'';await save(sheet,d);return true;}
  if(['c4702027-5000-4000-8000-000000000002','c4702027-5000-4000-8000-000000000005','c4702027-5000-4000-8000-000000000006'].includes(sheet.component_id)&&Number(col)===6&&[4,6].includes(Number(row))){const raw=String(value??'').trim(),m=raw.match(/^(\d+)\s*(?:pcs|pieces|each)?$/i);if((Number(row)===4||raw)&&(!m||+m[1]<=0))throw Error('Enter positive whole pieces.');const d=currentDraft(sheet);d.cells[k(row,col)]=raw?+m[1]+' pcs':'';await save(sheet,d);return true;}
@@ -11828,18 +11847,18 @@ async function setCell(sheet,row,col,value){
   return true;
  }
  if(jcSauceQuartMaster(sheet)&&(isYield(sheet,row,col)||(Number(row)===6&&Number(col)===6))){
-  const target=isYield(sheet,row,col),raw=String(value).trim(),m=raw.match(/^(\d+(?:\.\d+)?)\s*(qt|L)?\s*(?:\(estimated\))?$/i);
+  const target=isYield(sheet,row,col),raw=String(value).trim(),m=raw.match(/^(\d+(?:\.\d+)?)\s*(qt|qtt|qts|quarts?|gal|fl oz|cups?|L)?\s*(?:\(estimated\))?$/i);
   if((target||raw)&&(!m||!(Number(m[1])>0)))throw Error('Enter a positive yield in quarts or liters, or leave actual yield blank.');
   const a=yieldAddress(sheet),prior=String(cellValue(sheet,a.row,a.col)||sheet.yield||''),unit=/\bqt\b/i.test(prior)?'qt':'L';
   if(target){
-   const next=groupConvert(Number(m[1]),m[2]||unit,unit,'')?.quantity;
+   const next=groupConvert(Number(m[1]),jcAuditUnit(m[2]||unit),unit,'')?.quantity;
    if(!(next>0))throw Error('Invalid batch yield');
    const draft=scaledBatchDraft(sheet,next);
-   draft.cells[k(a.row,a.col)]=next+' '+unit+' (estimated)';
+   draft.cells[k(a.row,a.col)]=next+' '+unit;
    if(Math.abs(next-yieldValue(sheet))>1e-10)draft.cells['6:6']='';
    await save(sheet,draft);
   }else{
-   const draft=currentDraft(sheet);draft.cells[k(row,col)]=raw?groupConvert(Number(m[1]),m[2]||unit,unit,'').quantity:'';await save(sheet,draft);
+   const draft=currentDraft(sheet);draft.cells[k(row,col)]=raw?groupConvert(Number(m[1]),jcAuditUnit(m[2]||unit),unit,'').quantity:'';await save(sheet,draft);
   }return true;
  }
  if(sheet.component_id===jcPorkChopIds.prep&&isYield(sheet,row,col)){
@@ -12197,7 +12216,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=114;
+const JC_COMPACT_BUILD=115;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
