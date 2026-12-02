@@ -11577,6 +11577,36 @@ function jcNormalizeSectionHeaders(root){
   row.classList.add('jc-shared-prep-header');row.replaceChildren(cell);
  }
 }
+// Chef's Special production controls: raw mass is not cooked yield.
+const jcLionBatchId='c4702027-d100-4000-8000-000000000104',jcLionOrderId='c4702027-d100-4000-8000-000000000011';
+function jcSpecialRawMass(lines){
+ if(!Array.isArray(lines)||!lines.length)return null;
+ let total=0;
+ for(const l of lines){const q=Number(l.q),u=String(l.unit||'').trim().toLowerCase();if(l.q==null||l.q===''||!Number.isFinite(q)||q<0||!['oz','lb','lbs'].includes(u))return null;total+=q*(u==='oz'?1:16);}
+ return total>0?total:null;
+}
+function jcLionPortionSpec(sheet){
+ const batch=sheet?.component_id===jcLionBatchId?sheet:sheet?.component_id===jcLionOrderId?preparedSource(sheet,'JC-LION-MEATBALL-INTERNAL'):null;
+ if(!batch)return null;
+ const count=yieldValue(batch),mass=jcSpecialRawMass(liveIngredientLines(batch));
+ if(!Number.isInteger(count)||count<=0||mass===null)return null;
+ const order=sheet.component_id===jcLionOrderId?liveIngredientLines(sheet).find(l=>l.code==='JC-LION-MEATBALL-INTERNAL'):null;
+ const pieces=sheet.component_id===jcLionOrderId?Number(order?.q):3;
+ return {mass,count,per:mass/count,pieces,orders:Number.isInteger(pieces)&&pieces>0?Math.floor(count/pieces):null};
+}
+function jcSpecialPortionRow(sheet){
+ const id=sheet?.component_id;if(id!==jcLionBatchId&&id!==jcLionOrderId)return '';
+ const p=jcLionPortionSpec(sheet),format=n=>Number(n.toFixed(2)).toString();
+ const pair=(label,value)=>'<td colspan="2" style="border:1px solid #222;background:#a4c987;font-weight:bold;text-align:center">'+H(label)+'</td><td colspan="2" style="border:1px solid #222;background:#fff;color:#111;text-align:center;font-weight:bold">'+H(value)+'</td>';
+ return '<tr class="jc-portion-control" style="height:34px">'+pair('TARGET RAW WEIGHT / MEATBALL',p?format(p.per)+' oz':'—')+(id===jcLionBatchId?pair('THEORETICAL RAW BATCH WEIGHT',p?format(p.mass)+' oz':'—'):pair('MEATBALLS / ORDER',p?.pieces>0?format(p.pieces)+' pcs':'—'))+'</tr>';
+}
+function jcLionDynamicPrep(sheet,steps){
+ if(sheet?.component_id!==jcLionBatchId)return steps;
+ const p=jcLionPortionSpec(sheet),portion=p?'Target '+Number(p.per.toFixed(2))+' oz raw per meatball; weigh the actual mixed batch and divide by '+p.count+' for equal portions.':'Weigh the actual mixed batch and divide by the target piece count; verify ingredient weight units before portioning.';
+ const step=portion+' Shape each portion, then steam to at least 160°F internal temperature.';
+ const out=[...steps],i=out.findIndex(x=>/^Divide into .*meatballs/i.test(String(x)));
+ if(i>=0)out[i]=step;else out.splice(Math.min(1,out.length),0,step);return out;
+}
 function render(sheet,targetId){
  const master=canonicalSheet(sheet);if(master!==sheet){sheet={...master,id:sheet.id,component_id:sheet.component_id,file:master.file,sheet:sheet.sheet,name:mushroomMaster(sheet).name};}if(jcMushroomCode(sheet)){const name=mushroomMaster(sheet).name;sheet={...sheet,name,sheet:name};}
  var el=document.getElementById(targetId);if(!el||!sheet)return false;
@@ -11592,14 +11622,15 @@ function render(sheet,targetId){
  const insertSpare=()=>{if(!insertedSpare){insertLive();html+=jcCompactSpareHtml(sheet,plan.missing);insertedSpare=true;}};
  const insertAdded=items=>{if(!isProtected(sheet))for(const x of items||[]){if(!renderedAdded.has(x.id)){html+=addedHtml(sheet,x);renderedAdded.add(x.id);}}};
   const existingPrep=(sheet.id===activeMainDish&&![jcWontonSauceId,jcWontonBatchId,'85eaebdf-1cc7-5a7e-a041-866805cefdb0'].includes(sheet.component_id))||sheet.variantServing?[]:(jcPrepProcedures[jcPrepKey(sheet)]||[]);
-  const prepSteps=sheet.almondBatchId?jcPendingPrepSteps(sheet):sheet.bakeryInstructionScope?jcBakeryPrepSteps(sheet,existingPrep):sheet.variantServing?[]:String(sheet.component_id).startsWith('c4702027-2000-')?jcPendingPrepSteps(sheet):existingPrep.length?existingPrep:jcPendingPrepSteps(sheet);let insertedPrep=false;
+  const basePrepSteps=sheet.almondBatchId?jcPendingPrepSteps(sheet):sheet.bakeryInstructionScope?jcBakeryPrepSteps(sheet,existingPrep):sheet.variantServing?[]:String(sheet.component_id).startsWith('c4702027-2000-')?jcPendingPrepSteps(sheet):existingPrep.length?existingPrep:jcPendingPrepSteps(sheet);const prepSteps=jcLionDynamicPrep(sheet,basePrepSteps);let insertedPrep=false;
  for(var row of sheet.rows||[]){
   const n=Number(row.r);
   if(bunBoundary!==null&&n>=bunBoundary)continue;
   if(!insertedLive&&plan.spares.has(n)&&!jcWontonOrder(sheet)){insertAdded(added.filter(x=>Number(x.after)<n));insertLive();}
   if(n>=noteAt&&!insertedSpare){insertAdded(added);insertSpare();}
   if(!plan.visible.has(n)){insertAdded(plan.addedByRow.get(n));continue;}
-  html+=rowHtml(sheet,row,7,merge,true,lastUsed,noteAt,plan.spares.has(n));
+  if(n===ingredientBounds(sheet).start-1)html+=jcSpecialPortionRow(sheet);
+   html+=rowHtml(sheet,row,7,merge,true,lastUsed,noteAt,plan.spares.has(n));
    if(!insertedPrep&&prepSteps.length&&(row.c||[]).some(c=>/^\s*Prep\s*\/\s*Plating Instructions\s*:?\s*$/i.test(String(c.v??'')))){html+='</tbody><tbody class="jc-prep-instruction-body">'+jcPrepRows(prepSteps,false)+'</tbody><tbody>';insertedPrep=true;}
   insertAdded(plan.addedByRow.get(n));
  }
@@ -12488,7 +12519,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=142;
+const JC_COMPACT_BUILD=143;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
