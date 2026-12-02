@@ -10781,6 +10781,19 @@ function ingredientBounds(sheet){
 function ingredientRow(sheet,row){if(jcWontonOrder(sheet)){const n=Number(row);return n>=10&&n<=24||n>=29&&n<=39;}if(String(row).startsWith('new-'))return true;const b=ingredientBounds(sheet);return Number(row)>=b.start&&Number(row)<b.end;}
 // Compact view only: never remove or renumber archived data or saved recipe rows.
 const JC_SPARE_INGREDIENT_ROWS=3;
+function jcCakeRollCompact(sheet){return !!sheet?.cakeRollCompact||!!jcCakeRollServingMasters[sheet?.component_id]||jcCakeRollMasterIds.has(sheet?.component_id)||jcCakeRollTypedIds.has(sheet?.component_id);}
+function jcCakeRollHasIngredient(sheet,row,items){
+ const n=Number(row.r),real=v=>{const s=String(v??'').trim();return !!s&&!/^(?:0(?:\.0+)?|[-–—]+|\*+|\|+|0\s*\|\s*0)$/i.test(s);};
+ if((items.removed_rows||[]).map(String).includes(String(n)))return false;
+ const live=liveFillingLine(sheet,n);
+ if(live)return [live.name,live.code].some(real)||real(live.q);
+ const p=productForRow(sheet,n);
+ if([p.name,p.code].some(real))return true;
+ // Keep genuine partial entries and unresolved quantities, not cached blank lookup formulas.
+ const ing=(sheet.ingredients||[]).find(i=>Number(i.r)===n);
+ if(ing&&[ing.name,ing.code,ing.selector].some(real))return true;
+ return [0,2,3,7].some(col=>real(cellValue(sheet,n,col)))||[0,2,3,4,7].some(col=>Object.prototype.hasOwnProperty.call(items.cells||{},k(n,col))&&real(items.cells[k(n,col)]));
+}
 function jcCompactMeaningful(v){return v!==null&&v!==undefined&&!/^\s*(?:[-–—]|\*|•)?\s*$/.test(String(v));}
 function jcCompactNoteStart(sheet,items,boundary){
  const standard=notesRow(sheet);
@@ -10799,6 +10812,7 @@ function jcLegacyOpenRow(row,lastIngredient,edits={}){
 }
 function jcCompactPlan(sheet,items,boundary){
  const rows=(sheet.rows||[]).filter(r=>boundary===null||Number(r.r)<boundary);
+ const strictCakeRoll=jcCakeRollCompact(sheet),spareCount=strictCakeRoll?0:JC_SPARE_INGREDIENT_ROWS;
  const visible=new Set(),spares=new Set(),occupied=new Set(),empty=[],locked=new Set(),bounds=ingredientBounds(sheet),noteAt=jcCompactNoteStart(sheet,items,boundary);
  const edits=items.cells||{},removed=new Set((items.removed_rows||[]).map(String)),editedRows=new Set(Object.keys(edits).filter(k=>jcCompactMeaningful(edits[k])).map(k=>Number(k.split(':')[0])));
  const ingredients=new Map((sheet.ingredients||[]).map(i=>[Number(i.r),i])),addedByRow=new Map(),added=items.added_rows||[];
@@ -10836,6 +10850,7 @@ function jcCompactPlan(sheet,items,boundary){
    if(hasText||editedRows.has(n)||cells.some(c=>c.f&&!isBlankNoteCell(sheet,n,Number(c.c))))visible.add(n);
    continue;
   }
+  if(strictCakeRoll){if(jcCakeRollHasIngredient(sheet,row,items)){occupied.add(n);visible.add(n);}continue;}
   const ing=ingredients.get(n);
   const hasStored=[0,2,3,4,7].some(col=>{
    const key=k(n,col),c=cells.find(c=>Number(c.c)===col),v=Object.prototype.hasOwnProperty.call(edits,key)?edits[key]:c?.v;
@@ -10863,8 +10878,8 @@ function jcCompactPlan(sheet,items,boundary){
   else empty.push(n);
  }
  const last=Math.max(bounds.start-1,...occupied,...added.map(x=>Number(x.after)).filter(Number.isFinite));
- for(const n of empty.filter(r=>r>last).slice(0,JC_SPARE_INGREDIENT_ROWS)){visible.add(n);spares.add(n);}
- const missing=Number.isFinite(bounds.start)?Math.max(0,JC_SPARE_INGREDIENT_ROWS-spares.size):0;
+ for(const n of empty.filter(r=>r>last).slice(0,spareCount)){visible.add(n);spares.add(n);}
+ const missing=Number.isFinite(bounds.start)?Math.max(0,spareCount-spares.size):0;
  return {visible,spares,missing,addedByRow,noteAt};
 }
 function jcCompactSpareHtml(sheet,count){
@@ -10884,6 +10899,11 @@ function allMerge(sheet,plan=null){
     for(let r=r0;r<=r1;r++)if(plan.visible.has(r)){starts.set(k(r,c0),[c1-c0+1,1]);pictureStyles.set(k(r,c0),anchor?.s||0);for(let c=c0+1;c<=c1;c++)covered.add(k(r,c));}
     return;
    }
+  }
+  if(plan&&jcCakeRollCompact(sheet)&&r1>r0&&ingredientRow(sheet,r0)&&ingredientRow(sheet,r1)){
+   const retained=[];for(let r=r0;r<=r1;r++)if(plan.visible.has(r))retained.push(r);
+   if(!retained.length)return;const anchor=retained[0];starts.set(k(anchor,c0),[c1-c0+1,retained.length]);
+   for(const r of retained){if(retained.length>1)spanRows.add(r);for(let col=c0;col<=c1;col++)if(r!==anchor||col!==c0)covered.add(k(r,col));}return;
   }
   starts.set(k(r0,c0),[c1-c0+1,r1-r0+1]);
   for(var r=r0;r<=r1;r++){if(r1>r0)spanRows.add(r);for(var c=c0;c<=c1;c++)if(r!==r0||c!==c0)covered.add(k(r,c));}
@@ -11725,7 +11745,7 @@ function jcSpecialProductionRows(sheet){
  return result+(targetOz!==null?pair('PLANNED TRIM RECOVERY',Number((targetOz/total*100).toFixed(2))+'%'):'')+(actual===null?'':pair('ACTUAL TRIM RECOVERY',Number((actual/total*100).toFixed(2))+'%'));
 }
 function render(sheet,targetId){
- const master=canonicalSheet(sheet);if(master!==sheet){sheet={...master,id:sheet.id,component_id:sheet.component_id,file:master.file,sheet:sheet.sheet,name:mushroomMaster(sheet).name};}if(jcMushroomCode(sheet)){const name=mushroomMaster(sheet).name;sheet={...sheet,name,sheet:name};}
+ const master=canonicalSheet(sheet);if(master!==sheet){sheet={...master,id:sheet.id,component_id:sheet.component_id,file:master.file,sheet:sheet.sheet,name:mushroomMaster(sheet).name,cakeRollCompact:sheet.cakeRollCompact};}if(jcMushroomCode(sheet)){const name=mushroomMaster(sheet).name;sheet={...sheet,name,sheet:name};}
  var el=document.getElementById(targetId);if(!el||!sheet)return false;
  flushBatchInput=null;A.active=sheet;A.selectedCell=null;var heights=sheet.heights||{},widths=sheet.widths||{};
  var cols=Array.from({length:8},(_,i)=>Math.max(58,Math.min(440,Math.round((widths[i]||[14,10,31,19,16,16,18,42][i])*7))));
@@ -12654,7 +12674,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=158;
+const JC_COMPACT_BUILD=159;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -13315,8 +13335,8 @@ function workbookContext(r){
   const support=rollIds.slice(1,-1).map(id=>all.find(x=>x.component_id===id&&x.file===batch.file)).filter(Boolean);
   const native=[main,production,...support],seen=new Set(native.map(x=>x.component_id));
   const linked=(window.JCRecipeAdvanced?.linkedMasterTabs?.(batch)||[]).filter(x=>!seen.has(x.component_id)&&x.component_id!=='c4702027-e100-4000-8000-000000000002');
-  const sheets=[...native,...linked];
-  return {file:batch.file,sheets,main,active:sheets.find(x=>x.id===state.wbSheet)||main,nativeSheetCount:native.length,cakeRoll:true,productionId:batch.id};
+  const sheets=[...native,...linked].map(x=>({...x,cakeRollCompact:true})),mainSheet=sheets[0];
+  return {file:batch.file,sheets,main:mainSheet,active:sheets.find(x=>x.id===state.wbSheet)||mainSheet,nativeSheetCount:native.length,cakeRoll:true,productionId:batch.id};
  }
 
  const special=jcSpecialWorkbookContext(r,sourceSheets(),state.wbSheet,main=>window.JCRecipeAdvanced?.linkedMasterTabs?.(main)||[]);if(special!==undefined)return special;
