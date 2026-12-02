@@ -10227,6 +10227,8 @@ function jcShrimpFillingWeight(){
  return sum/count;
 }
 function cellValue(sheet,row,col){
+ // Finished Cake Roll is a fixed one-unit sellable item, independent of archived edits.
+ if(jcCakeRollServingMasters[sheet?.component_id]&&isYield(sheet,row,col))return '1 pcs';
  const mousseCal=jcMousseCalibration(sheet);if(mousseCal&&Number(col)===4){if(Number(row)===5)return mousseCal.label;if(Number(row)===6)return state(sheet).cells?.[mousseCal.key]??'';}
  if(sheet.assembly_items&&Number(row)===4&&Number(col)===6)return sheet.yield;if(sheet.blueberryBatchId){if(Number(row)===2&&Number(col)===2)return sheet.name;if(Number(row)===4&&Number(col)===6)return sheet.cookieBagSpec?'1 bag':'1 cookie';if(Number(row)===4&&Number(col)===1)return sheet.cookieBagSpec?sheet.cookieBagSpec.cookies_per_package+' cookies per bag':sheet.cookiePortionOnly?'1 cookie — portion costing':'1 retail cookie';}
  if(sheet.almondBatchId){const rr=Number(row),cc=Number(col),spec=sheet.retail_spec;if(rr===2&&cc===2)return sheet.name;if(rr===4&&cc===6)return '1 bag';if(rr===4&&cc===0)return '$'+Number(spec.price).toFixed(2);if(rr===4&&cc===1)return spec.cookies_per_package+' '+(spec.cookies_per_package===1?'cookie':'cookies')+' per bag';}
@@ -10657,6 +10659,11 @@ function jcCleanYieldField(value){
 }
 function rendered(sheet,row,col,cell){if(jcGarlicPairIds.has(sheet?.component_id)&&[0,1].includes(Number(col))&&ingredientRow(sheet,row)&&productForRow(sheet,row).code==='P6791'){const m=jcGarlicEffective(sheet);if(m)return Number(col)===0?fmt(m.q):m.unit;}const v=jcRenderedRaw(sheet,row,col,cell);if(isYield(sheet,row,col))return jcCleanYieldField(v);return typeof v==='string'?v.replace(/\s*\(estimated\)/gi,'').replace(/^EST\.\s*TARGET:/i,'TARGET:').replace(/^EST\.\s*DOUGH YIELD/i,'TARGET DOUGH YIELD'):v;}
 function jcRenderedRaw(sheet,row,col,cell){
+ const rollMain=!!jcCakeRollServingMasters[sheet?.component_id],rollBatch=jcCakeRollMasterIds.has(sheet?.component_id);
+ if(rollMain||rollBatch){const a=yieldAddress(sheet);
+  if(Number(col)===a.col&&Number(row)===a.row-1)return rollMain?'YIELD / PORTION (CAKE ROLLS):':'PRODUCTION BATCH YIELD (CAKE ROLLS):';
+  if(isYield(sheet,row,col)){const n=rollMain?1:yieldValue(sheet);return n?n+' cake roll'+(n===1?'':'s'):'';}
+ }
  if(isYield(sheet,row,col)&&jcSpecialSharedUnits[sheet?.component_id]){const raw=String(cellValue(sheet,row,col)??'').trim();if(/^\d+(?:\.\d+)?$/.test(raw))return raw+' '+jcSpecialSharedUnits[sheet.component_id];}
  if(sheet.cookieProductionBatch&&sheet.retail_spec?.package_unit==='bag'&&Number(row)===4&&Number(col)===1){const n=jcCookieBatchCount(sheet),p=Number(sheet.retail_spec.cookies_per_package);if(n>0&&p>0){const a=yieldAddress(sheet),raw=String(cellValue(sheet,a.row,a.col)||sheet.yield||'');const range=raw.match(/^\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)/);return p+' cookies per bag; '+(range?'planning '+n+' pcs: ':'')+Math.floor(n/p)+' complete bags; '+(n%p)+' remaining cookies';}}
  if(sheet.cookieProductionBatch&&isYield(sheet,row,col)){const raw=String(cellValue(sheet,row,col)??'').trim();if(/^\d+(?:\.\d+)?$/.test(raw))return raw+' cookies';if(/^\d+\s*[-–]\s*\d+$/.test(raw))return raw+' cookies';}
@@ -10939,6 +10946,7 @@ function rowHtml(sheet,rawRow,maxCol,merge,rowsExist,lastUsed,noteAt,compactSpar
   if(macaronUnit&&col===6&&[3,5].includes(Number(r)))editable=false;
   if(macaronUnit&&col===6&&[4,6].includes(Number(r)))editable=canEdit();
   if(jcMacaronServingMasters[sheet.component_id]&&(isIngredient||Number(r)===4&&col===6))editable=false;
+  if(jcCakeRollServingMasters[sheet.component_id]||jcCakeRollMasterIds.has(sheet.component_id)){const a=yieldAddress(sheet);if(col===a.col&&Number(r)===a.row-1)editable=false;if(jcCakeRollServingMasters[sheet.component_id]&&isYield(sheet,r,col))editable=false;}
   const nm=jcNoodleMeasuredFields[sheet.component_id];if(nm&&Number(r)===nm.labelRow&&col===nm.labelCol)editable=false;
   if(nm&&Number(r)===nm.row&&col===nm.col)editable=canEdit();
    if(jcMushroomCode(sheet)&&col===6&&[3,5].includes(Number(r)))editable=false;
@@ -12167,6 +12175,8 @@ function scaledBatchDraft(sheet,to){
  return obj;
 }
 async function setCell(sheet,row,col,value){
+ if(jcCakeRollServingMasters[sheet?.component_id]&&isYield(sheet,row,col))throw Error('Main Dish is fixed at one cake roll. Edit the production batch instead.');
+ if(jcCakeRollMasterIds.has(sheet?.component_id)&&isYield(sheet,row,col)){const m=String(value??'').trim().match(/^(\d+)\s*(?:(?:cake\s+)?rolls?|pcs?|pieces?|each)?$/i),n=m?Number(m[1]):0;if(!Number.isSafeInteger(n)||n<1)throw Error('Enter a positive whole number of cake rolls.');if(n!==yieldValue(sheet)){const d=scaledBatchDraft(sheet,n);d.cells[k(row,col)]=n+' pcs';await save(sheet,d);}return true;}
  const mousseCal=jcMousseCalibration(sheet);if(mousseCal&&Number(row)===6&&Number(col)===4){const raw=String(value??'').trim(),n=Number(raw);if(raw&&(!(n>0)||!Number.isFinite(n)||(mousseCal.unit==='each'&&!Number.isInteger(n))))throw Error('Enter a positive '+(mousseCal.unit==='each'?'whole-piece count':'weight in oz per tablespoon')+', or leave blank.');const d=currentDraft(sheet);d.cells[mousseCal.key]=raw?n:'';await save(sheet,d);return true;}
  if(jcMacaronServingMasters[sheet?.component_id]&&(ingredientRow(sheet,row)||Number(row)===4&&Number(col)===6))throw Error('Edit the assembly master; one-piece quantities are calculated automatically.');
  const macaronUnit=jcMacaronYieldUnit(sheet);
@@ -12406,6 +12416,7 @@ async function scaleBatch(sheet){
  if(result===null)return;
  const to=Number(String(result).trim().replace(/\s*lbs?$/i,''));
  if(!(to>0)||!Number.isFinite(to))throw Error('Enter a positive target yield');
+ if(jcCakeRollMasterIds.has(sheet.component_id)&&!Number.isSafeInteger(to))throw Error('Enter a positive whole number of cake rolls.');
  if(isProtected(sheet)){await setCell(sheet,address.row,address.col,to);render(sheet,'jeWorkbookGrid');return;}
  const factor=to/from;
  if(!confirm('Scale '+sheet.name+' by '+fmt(factor)+' ×? Ingredient quantities change proportionally. Actual finished yield must still be measured.'))return;
@@ -12643,7 +12654,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=157;
+const JC_COMPACT_BUILD=158;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -13375,6 +13386,7 @@ function workbookContext(r){
 let jcRenderedWorkbookContext=null;
 function jcMushroomTabName(name){const s=String(name||'');if(/^(?:dried|shiitake|shitake) mushroom prep$/i.test(s.trim()))return 'Dried Mushroom Prep';if(/^(?:fungus|wood ear) mushroom prep$/i.test(s.trim()))return 'Fungus Mushroom Prep';return s;}
 function jcMainRecipeTabLabel(r,x,sheets){
+ if(jcCakeRollContexts[String(r?.normalized_name||r?.name||'').trim().toLowerCase()])return r.name+' — 1 Roll';
  const specialLabel=jcSpecialMainLabel(r,x);if(specialLabel!==undefined)return specialLabel;
  if(x?.cookieBagSpec)return x.name;
  if(r?.id==='ed7f5437-8ebc-45a9-a0e5-7e3bd088cae5')return x.sheet;
@@ -13400,7 +13412,7 @@ function workbookPage(){
  const mustardBatches=new Set(['841e4231-7ff0-58e5-8bb9-08f15760e70a','eaeb2f88-3234-565d-81fa-7b20a708c917','234ac42f-09fc-59c2-a082-912755e0a5e0','ae91dc36-7d9f-5619-a11d-de26c97751cd']);
  if(seafoodDish)for(const id of ['b7d667eb-ff60-5ad9-b072-816ad4173447','a67038c7-8808-5c6a-b4aa-ad0450ccb372','984abbba-1a76-516a-8e46-1dbe18f92eee','00343328-cfd5-58bb-b52f-c2de52ed09f7','23673891-8243-5e91-a672-c1003757fd0c'])mustardBatches.add(id);
  const almondDish=r.id==='ed7f5437-8ebc-45a9-a0e5-7e3bd088cae5',poultryDish=r.menu_category==='Poultry'||r.id===JC_BOAT_ID,broccoliDish=r.id==='cd6f18bf-35a2-4580-a12b-e2c2d28f06d4',roleDish=mustardDish||poultryDish||broccoliDish||c.cakeRoll; const activeBatch=roleDish&&s?.id!==c.main?.id&&(c.cakeRoll?s?.id===c.productionId:broccoliDish||poultryDish||mustardBatches.has(s?.component_id)),activeMain=roleDish&&s?.id===c.main?.id;
- const activeRole=activeMain?(r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe'?'MASTER PREPARATION':'MAIN DISH · INDIVIDUAL SERVING'):activeBatch?(poultryDish&&/seasoning/i.test(s?.sheet||'')?'SUPPORTING PREPARATION':'PRODUCTION BATCH'):roleDish?'LINKED SUB-RECIPE':'';
+ const activeRole=activeMain?(r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe'?'MASTER PREPARATION':c.cakeRoll?'MAIN DISH · 1 CAKE ROLL':'MAIN DISH · INDIVIDUAL SERVING'):activeBatch?(poultryDish&&/seasoning/i.test(s?.sheet||'')?'SUPPORTING PREPARATION':'PRODUCTION BATCH'):roleDish?'LINKED SUB-RECIPE':'';
  ordered.forEach((x,index)=>{const main=x.id===c.main?.id;html+='<button role="tab" aria-selected="'+(x.id===s?.id)+'" class="je-tab-recipe '+(main?'je-tab-main':'je-tab-sub je-tab-palette-'+(index%5))+' '+(x.id===s?.id?'active':'')+'" data-wb-sheet="'+H(x.id)+'" title="'+H(main?(r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe'?'Shared production master':'Main finished dish'):(broccoliDish||poultryDish||mustardDish&&mustardBatches.has(x.component_id))?'Supporting preparation':'Supporting sub-recipe')+'"><i class="fa-solid '+(main?'fa-crown':'fa-link')+'"></i> '+H(main?jcMainRecipeTabLabel(r,x,c.sheets):x.component_id==='8fdca8a6-bd18-5884-9003-576c67565eb0'?'Spicy Vegetarian Cold Noodle':x.component_id==='8fcf589a-92b5-5c7f-abcb-f2c91cbf2857'?'Chicken Cold Noodle':x.component_id==='45995ac6-b065-5458-8849-e20525f2c464'?'Boiled Cabbage Prep 10-6':x.component_id==='f7b22836-5ff2-539a-b11e-c803b77bfd1f'?'Boiled Cabbage Prep 40-25':x.component_id==='a6e61cec-1b57-5137-a314-53899033bc59'?'Wonton in Spicy Sauce — 8 PCS':x.component_id==='151bd190-98cf-59a4-84b4-79d423b3e51a'?'Wonton Production Batch':/^Boiled Napa Prep\b/i.test(x.sheet)?'Boiled Napa Prep':x.component_id==='7ac0962c-6b81-5f67-a1ba-a895ed7db52c'?'Hot Pot Sticker Filling':(r.menu_category==='Mooncakes'?jcMooncakeDisplayName(x.sheet):jcMushroomTabName(x.sheet)))+(main?'<span class="je-tab-main-label">'+(r.id==='35a336bd-a97e-466d-b6a8-45d1ce39cb9f'||r.menu_category==='Mooncakes'&&r.recipe_kind==='subrecipe'?'PRODUCTION MASTER':'MAIN DISH')+'</span>':(c.cakeRoll&&x.id===c.productionId||almondDish&&!x.almondBatchId||broccoliDish||poultryDish||mustardDish&&mustardBatches.has(x.component_id))?'<span class="jc-production-batch-label">'+(poultryDish&&/seasoning/i.test(x.sheet||'')?'PREP':'BATCH')+'</span>':'')+'</button>';});
  html+='</div><div class="je-wb-clean-toolbar"><div><strong>'+H(r.menu_category==='Mooncakes'?jcMooncakeDisplayName(activeMain?r.name:s?.sheet||r.name):roleDish&&!activeMain?jcMushroomTabName(s?.sheet)||r.name:r.name)+'</strong>'+(activeRole?'<span class="jc-active-recipe-role '+(activeMain?'jc-role-main':'jc-role-batch')+'">'+H(activeRole)+'</span>':'')+' <span style="font-size:10px;color:#64748b;margin-left:6px" title="Website release, chronological saved-data revision (epoch milliseconds), and latest loaded recipe-data timestamp (UTC)">'+jcCompactMarkup()+'</span></div><div class="je-wb-toolbar-actions"><button type="button" class="je-button secondary" data-jc-library-audit="1" title="Download library-wide yield and dependency audit"><i class="fa-solid fa-list-check"></i> Library audit</button><button type="button" class="je-button secondary" data-go="menu" aria-label="Return to restaurant menu" title="Restaurant menu"><i class="fa-solid fa-house"></i></button><button type="button" class="je-button secondary" data-wb-details="1" title="Recipe controls" aria-label="Recipe controls"><i class="fa-solid fa-sliders"></i></button><span id="jeWorkbookSave" class="jc-autosave ready" role="status" aria-live="polite"><i class="fa-solid fa-cloud"></i> '+(writable()?'Auto-save ready':'Read-only worksheet')+'</span><button class="je-button secondary" data-wb-main="1" title="Main recipe" aria-label="Main recipe"><i class="fa-solid fa-crown"></i></button></div></div>';
  
