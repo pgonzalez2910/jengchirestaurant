@@ -10616,7 +10616,28 @@ function dumplingCountYield(sheet,raw){
  if(/\b(dough|jelly|stock|broth|oil|lard|grease|prep|trim|blend|sauce)\b/i.test(name))return false;
  return isProtected(sheet)||/\bfilling\b/i.test(name)||/\bdumplings?\b/i.test(name);
 }
-function rendered(sheet,row,col,cell){if(jcGarlicPairIds.has(sheet?.component_id)&&[0,1].includes(Number(col))&&ingredientRow(sheet,row)&&productForRow(sheet,row).code==='P6791'){const m=jcGarlicEffective(sheet);if(m)return Number(col)===0?fmt(m.q):m.unit;}const v=jcRenderedRaw(sheet,row,col,cell);return typeof v==='string'?v.replace(/\s*\(estimated\)/gi,'').replace(/^EST\.\s*TARGET:/i,'TARGET:').replace(/^EST\.\s*DOUGH YIELD/i,'TARGET DOUGH YIELD'):v;}
+// Yield cells show quantities and units only; calculation provenance stays in source data.
+function jcCleanYieldField(value){
+ const raw=String(value??'').trim().replace(/,/g,'').replace(/^(?:approx(?:imately)?\.?|about|estimated(?:\s+target)?|est\.?\s*target|target)\s*:?\s*/i,'');
+ if(!raw)return '';
+ const number='\\d+(?:\\.\\d+)?';
+ const amount=number+'(?:\\s*[-–—]\\s*'+number+')?';
+ const units='fl\\s*oz|fluid ounces?|ounces?|oz|pounds?|lbs?|quarts?|qtt|qts?|gallons?|galon|gal|cups?|pints?|pt|liters?|litres?|l|tsp|tbsp|kg|g|each|ea|pcs?|pieces?|counts?|orders?|servings?|portions?|dumplings?|buns?|eggs?|hot pot stickers?|dough balls?|wontons?|cookies?|madeleines?|macaroons?|macarons?|sandies|tarts?|eclairs?|éclairs?|cream puffs?|puffs?|shells?|filled|coins?|squares?|(?:rectangular\\s+)?slices?|(?:cake\\s+)?rolls?|cakes?|pancakes?|bags?|packs?|packages?|guests?|combos?|(?:full\\s+|half\\s+)?trays?|batches?|pans?|inches|in|ft';
+ const aliases={lbs:'lb',pound:'lb',pounds:'lb',ounce:'oz',ounces:'oz',qtt:'qt',qts:'qt',quart:'qt',quarts:'qt',galon:'gal',gallon:'gal',gallons:'gal',ea:'each',pint:'pt',pints:'pt',liter:'L',liters:'L',litre:'L',litres:'L',l:'L','fluid ounce':'fl oz','fluid ounces':'fl oz'};
+ const pattern=new RegExp('^('+amount+')\\s*((?:(?:small|large)\\s+)?(?:'+units+'))?(?=\\s|$|[()/=×·;])','i');
+ const pieces=[];let rest=raw;
+ for(let i=0;i<5;i++){
+  const m=rest.match(pattern);if(!m)break;
+  const q=m[1].replace(/\s*[-–—]\s*/g,'–'),u=(m[2]||'').toLowerCase().replace(/\s+/g,' ');
+  pieces.push(q+(u?' '+(aliases[u]||u):''));
+  rest=rest.slice(m[0].length).trim();
+  const next=rest.match(/^(?:\/|=|×|·|\()\s*(?=\d)/);if(!next)break;
+  if(/^\(\s*\d+\s*(?:batches?|\/\d+)\b/i.test(rest))break;
+  rest=rest.slice(next[0].length);
+ }
+ return pieces.join(' / ');
+}
+function rendered(sheet,row,col,cell){if(jcGarlicPairIds.has(sheet?.component_id)&&[0,1].includes(Number(col))&&ingredientRow(sheet,row)&&productForRow(sheet,row).code==='P6791'){const m=jcGarlicEffective(sheet);if(m)return Number(col)===0?fmt(m.q):m.unit;}const v=jcRenderedRaw(sheet,row,col,cell);if(isYield(sheet,row,col))return jcCleanYieldField(v);return typeof v==='string'?v.replace(/\s*\(estimated\)/gi,'').replace(/^EST\.\s*TARGET:/i,'TARGET:').replace(/^EST\.\s*DOUGH YIELD/i,'TARGET DOUGH YIELD'):v;}
 function jcRenderedRaw(sheet,row,col,cell){
  if(sheet.cookieProductionBatch&&sheet.retail_spec?.package_unit==='bag'&&Number(row)===4&&Number(col)===1){const n=jcCookieBatchCount(sheet),p=Number(sheet.retail_spec.cookies_per_package);if(n>0&&p>0){const a=yieldAddress(sheet),raw=String(cellValue(sheet,a.row,a.col)||sheet.yield||'');const range=raw.match(/^\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)/);return p+' cookies per bag; '+(range?'planning '+n+' pcs: ':'')+Math.floor(n/p)+' complete bags; '+(n%p)+' remaining cookies';}}
  if(sheet.cookieProductionBatch&&isYield(sheet,row,col)){const raw=String(cellValue(sheet,row,col)??'').trim();if(/^\d+(?:\.\d+)?$/.test(raw))return raw+' cookies';if(/^\d+\s*[-–]\s*\d+$/.test(raw))return raw+' cookies';}
@@ -11405,7 +11426,7 @@ function measuredYield(sheet,requestedUnit=''){
   return null;
  }
  const u=m[2].toLowerCase(),unit=/^(?:pcs?|pieces?|dumplings?|portions?|count)$/.test(u)?'each':u==='lbs'?'lb':/^(qtt|qts)$/.test(u)?'qt':u==='cups'?'cup':u;
- return {q:Number(m[1]),unit,estimated:/\bestimated\b/i.test(raw)};
+ return {q:Number(m[1]),unit,estimated:/\b(?:estimated|theoretical input)\b/i.test(raw)};
 }
 function livePrepBreakdown(sheet){
  const groups=[],warnings=[],links=new Set(),resolved=new Set(),issues=new Map();
@@ -12363,7 +12384,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=131;
+const JC_COMPACT_BUILD=132;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
