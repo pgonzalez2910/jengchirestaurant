@@ -12093,7 +12093,7 @@ function jcSpecialProductionRows(sheet){
  const y=jcSpecialYield(sheet),actual=y&&!y.estimated&&['lb','oz'].includes(y.unit)?y.q*(y.unit==='lb'?16:1):null;
  return actual===null?'':pair('ACTUAL TRIM RECOVERY',Number((actual/total*100).toFixed(2))+'%');
 }
-function render(sheet,targetId){
+function render(sheet,targetId,exportMode=false){
  const master=canonicalSheet(sheet);if(master!==sheet){sheet={...master,id:sheet.id,component_id:sheet.component_id,file:master.file,sheet:sheet.sheet,name:mushroomMaster(sheet).name,cakeRollCompact:sheet.cakeRollCompact};}if(jcMushroomCode(sheet)){const name=mushroomMaster(sheet).name;sheet={...sheet,name,sheet:name};}
  var el=document.getElementById(targetId);if(!el||!sheet)return false;
  flushBatchInput=null;A.active=sheet;A.selectedCell=null;var heights=sheet.heights||{},widths=sheet.widths||{};
@@ -12129,9 +12129,9 @@ function render(sheet,targetId){
  el.innerHTML=html;
  jcNormalizeSectionHeaders(el);
  if(jcCakeRollCompact(sheet))jcCakeRollRemoveRenderedBlanks(el);
- if(isPorkJelly(sheet))bindBatchYieldInput(sheet,el.querySelector('.jc-batch-yield'));else bindServingInput(sheet,el.querySelector('.jc-direct-yield'));
+ if(!exportMode){if(isPorkJelly(sheet))bindBatchYieldInput(sheet,el.querySelector('.jc-batch-yield'));else bindServingInput(sheet,el.querySelector('.jc-direct-yield'));
  showDependencyReport(sheet,A.lastSync?.id===sheet.id?A.lastSync.ids:null);
- showLiveBreakdown(sheet);
+ showLiveBreakdown(sheet);}
  return true;
 }
 function bindBatchYieldInput(sheet,input){
@@ -12995,6 +12995,12 @@ function jcDownloadLibraryAudit(){
 }
 document.addEventListener('click',e=>{const b=e.target.closest?.('[data-jc-library-audit]');if(!b)return;e.preventDefault();try{jcDownloadLibraryAudit();}catch(err){sourceStatus('Audit failed: '+err.message);}});
 window.JCRecipeAdvanced={
+ exportTable(sheet,mainId,protectedId,host){
+  if(!user())throw Error('Authorized recipe session required.');
+  const previous={active:A.active,cell:A.selectedCell,protectedMain,activeMainDish,flushBatchInput};
+  try{protectedMain=protectedId||null;activeMainDish=mainId||null;if(!render(sheet,host.id,true))throw Error('Worksheet render unavailable');const table=host.querySelector('table.jc-excel-sheet');if(!table)throw Error('Worksheet table unavailable');return table;}
+  finally{A.active=previous.active;A.selectedCell=previous.cell;protectedMain=previous.protectedMain;activeMainDish=previous.activeMainDish;flushBatchInput=previous.flushBatchInput;}
+ },
  customCakePrepTabs:jcCustomCakePrepTabs,
  revisionTimes:()=>[...Array.from(A.drafts.values(),d=>d.updated_at),...Array.from(A.published.values(),p=>p.published_at)],
  soupPrepSteps:sheet=>jcPrepProcedures[jcPrepKey(sheet)]||[],
@@ -13040,7 +13046,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=191;
+const JC_COMPACT_BUILD=192;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -13513,12 +13519,154 @@ function jcIndividualLanding(dishes,cat){
  const entree=cat===JC_IND_CATS[0],groups=entree?[...new Set(dishes.map(r=>r.original_category))].sort((a,b)=>a.localeCompare(b)):[cat];
  return '<div class="jc-land"><div><button type="button" class="je-button secondary" data-menu-cat="Catering 2027"><i class="fa-solid fa-arrow-left"></i> Catering 2027</button><p class="jc-cat-eyebrow">CATERING 2027 · INDIVIDUAL CATERING</p><h3>'+H(cat)+'</h3><p>1 half-size medium-depth pan · '+(entree?'Optional separate half pan of steamed rice.':'No additional steamed rice.')+'</p></div>'+(dishes.length?groups.map(g=>jcLandSection(g==='TOFU'?'Tofu':g==='VEGETABLES'?'Vegetables':g,entree?'jade':cat===JC_IND_CATS[1]?'gold':'silver',entree?'fa-utensils':cat===JC_IND_CATS[1]?'fa-bowl-rice':'fa-bowl-food',dishes.filter(r=>!entree||r.original_category===g),()=> '1 Half Medium Pan · 1 Batch')).join(''):'<div class="je-menu-nothing">No matching catering recipes, or recipe library is not loaded.</div>')+'</div>';
 }
+
+/* COMPACT 192: native Excel snapshots, category folders, authenticated in-browser export.
+   Uses the existing bundled JSZip; no external service receives recipe data. */
+const jcXNs='http://schemas.openxmlformats.org/spreadsheetml/2006/main',jcXR='http://schemas.openxmlformats.org/officeDocument/2006/relationships',jcXP='http://schemas.openxmlformats.org/package/2006/relationships',jcXHead='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',jcXMime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const jcXEsc=s=>String(s??'').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+function jcXFile(s){let x=String(s??'').replace(/[<>:"/\\|?*\u0000-\u001F]/g,' - ').replace(/\s+/g,' ').trim().replace(/[. ]+$/g,'').slice(0,110)||'Unnamed';return /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(x)?'_'+x:x;}
+function jcXUnique(raw,used,max=31){const base=String(raw??'Worksheet').replace(/[\[\]:*?/\\]/g,' - ').replace(/^'+|'+$/g,'').trim()||'Worksheet';let n=1,x=base.slice(0,max);while(used.has(x.toLowerCase())||x.toLowerCase()==='history'){const tail=' ('+(++n)+')';x=base.slice(0,max-tail.length)+tail;}used.add(x.toLowerCase());return x;}
+function jcXCol(n){let x='';for(;n>0;n=Math.floor((n-1)/26))x=String.fromCharCode(65+(n-1)%26)+x;return x;}
+function jcXColor(value,fallback=''){const s=String(value||'').trim();if(/^#[0-9a-f]{6}$/i.test(s))return 'FF'+s.slice(1).toUpperCase();if(/^#[0-9a-f]{3}$/i.test(s))return 'FF'+s.slice(1).split('').map(x=>x+x).join('').toUpperCase();const m=s.match(/^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i);if(m&&m[4]!=='0')return 'FF'+m.slice(1,4).map(x=>Math.min(255,Number(x)).toString(16).padStart(2,'0')).join('').toUpperCase();return ({black:'FF000000',white:'FFFFFFFF',yellow:'FFFFFF00',green:'FF9DBD86'})[s.toLowerCase()]||fallback;}
+function jcXStyles(){
+ const xf=[],index=new Map(),fonts=[],fidx=new Map(),fills=['<fill><patternFill patternType="none"/></fill>','<fill><patternFill patternType="gray125"/></fill>'],fi=new Map();
+ const font=(bold,color,size)=>{const k=[bold,color,size].join('|');if(!fidx.has(k)){fidx.set(k,fonts.length);fonts.push('<font>'+(bold?'<b/>':'')+'<sz val="'+size+'"/><color rgb="'+color+'"/><name val="Aparajita"/><family val="2"/></font>');}return fidx.get(k);};
+ const fill=c=>{if(!c)return 0;if(!fi.has(c)){fi.set(c,fills.length);fills.push('<fill><patternFill patternType="solid"><fgColor rgb="'+c+'"/><bgColor indexed="64"/></patternFill></fill>');}return fi.get(c);};
+ const add=(o={})=>{const v={bold:!!o.bold,color:o.color||'FF111111',bg:o.bg||'',size:o.size||13,align:o.align||'left',border:o.border!==false,num:!!o.num};const k=JSON.stringify(v);if(index.has(k))return index.get(k);const i=xf.length;index.set(k,i);xf.push('<xf numFmtId="'+(v.num?164:0)+'" fontId="'+font(v.bold,v.color,v.size)+'" fillId="'+fill(v.bg)+'" borderId="'+(v.border?1:0)+'" xfId="0" applyAlignment="1" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1"><alignment horizontal="'+v.align+'" vertical="center" wrapText="1"/></xf>');return i;};
+ add({border:false});return {add,xml:()=>jcXHead+'<styleSheet xmlns="'+jcXNs+'"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.########"/></numFmts><fonts count="'+fonts.length+'">'+fonts.join('')+'</fonts><fills count="'+fills.length+'">'+fills.join('')+'</fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>'+['left','right','top','bottom'].map(d=>'<'+d+' style="thin"><color rgb="FF222222"/></'+d+'>').join('')+'<diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="'+xf.length+'">'+xf.join('')+'</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'};
+}
+function jcXText(td){
+ const copy=td.cloneNode(true);for(const input of copy.querySelectorAll('input'))input.replaceWith(document.createTextNode(input.value||input.getAttribute('value')||''));
+ for(const el of copy.querySelectorAll('.jc-wb-picker-caret,.jc-cake-weight-reference,button[data-remove-row],.jc-wb-remove,.jc-wb-delete,i,svg'))el.remove();
+ return copy.textContent.replace(/\u00a0/g,' ').trim().replace(/\s*▾\s*$/,'').trim();
+}
+function jcXModel(table,title){
+ const cells=[],merges=[],occupied=new Set(),heights=[];let ri=0,maxCol=0,ingredient=false;
+ for(const row of Array.from(table.rows).filter(r=>!r.classList.contains('jc-wb-removed')&&!r.hidden)){
+  ri++;let ci=1;const labels=Array.from(row.cells).map(jcXText),header=labels.some(x=>/^QTY$/i.test(x)),section=labels.some(x=>/^(Toast Button Modifiers\/Notes|Prep\s*\/\s*Plating Instructions)$/i.test(x));
+  if(header)ingredient=true;if(section)ingredient=false;let height=25;const rh=parseFloat(row.style?.height);if(rh>33.3)height=Math.max(25,Math.min(100,Math.round(rh*.75)));
+  for(const td of Array.from(row.cells)){
+   while(occupied.has(ri+':'+ci))ci++;
+   const span=Math.max(1,td.colSpan||1),rs=Math.max(1,td.rowSpan||1),txt=jcXText(td),end=ci+span-1;
+   if(end>64||ri+rs-1>10000)throw Error('Unexpected worksheet geometry');
+   let bg=jcXColor(td.style?.backgroundColor||td.style?.background)||jcXColor(row.style?.backgroundColor||row.style?.background);
+   if(!bg){if(section||td.classList.contains('jc-soup-green'))bg='FFA4C987';else if(td.classList.contains('jc-soup-orange'))bg='FFE7B58B';else if(header||row.classList.contains('jc-soup-yellow'))bg=ci>=6?'FFA4C987':'FFFFFF42';else if(ingredient&&ci>=6&&end<=7&&!txt)bg='FF000000';}
+   const isTitle=/^Recipe Book$/i.test(txt),bold=isTitle||section||header||td.tagName==='TH'||/^(bold|[6-9]00)$/.test(td.style?.fontWeight||'');
+   const align=td.style?.textAlign==='right'?'right':td.style?.textAlign==='center'||isTitle||section||header||ingredient&&ci<=2?'center':'left';
+   const numeric=ingredient&&!header&&ci===1&&span===1&&/^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(txt)&&Number.isFinite(Number(txt));
+   const style={bg,bold,align,color:bg==='FF000000'?'FFFFFFFF':jcXColor(td.style?.color,'FF111111'),size:isTitle?22:13,num:numeric};
+   cells.push({r:ri,c:ci,v:numeric?Number(txt):txt,style});
+   if(txt.length>85&&span>=3)height=Math.max(height,Math.min(100,25*Math.ceil(txt.length/(span*18))));
+   if(span>1||rs>1){merges.push(jcXCol(ci)+ri+':'+jcXCol(end)+(ri+rs-1));for(let y=ri;y<ri+rs;y++)for(let x=ci;x<=end;x++){occupied.add(y+':'+x);if(y!==ri||x!==ci)cells.push({r:y,c:x,v:'',style:{...style,num:false}});}}
+   maxCol=Math.max(maxCol,end);ci=end+1;
+  }heights[ri]=height;
+ }
+ if(!ri||!cells.some(c=>String(c.v).trim()))throw Error('Empty worksheet: '+title);
+ return {title,cells,merges,heights,maxCol:Math.max(8,maxCol),maxRow:Math.max(ri,...cells.map(c=>c.r)),widths:Array.from(table.querySelectorAll('colgroup col')).map(c=>Math.max(10,Math.min(65,(parseFloat(c.style.width)||100)/7)))};
+}
+function jcXSummary(title,rows){
+ const table=document.createElement('table');const add=(values,header=false)=>{const tr=table.insertRow();for(const val of values){const td=tr.insertCell();td.textContent=String(val??'');if(header){td.style.background='#a4c987';td.style.fontWeight='bold';}if(values.length===1)td.colSpan=8;}};
+ add(['Recipe Book'],true);add([title],true);for(const row of rows)add(row);return jcXModel(table,title);
+}
+function jcXSheet(m,styles){
+ const buckets=new Map();for(const c of m.cells){if(!buckets.has(c.r))buckets.set(c.r,[]);buckets.get(c.r).push(c);}
+ const rows=[...buckets].sort((a,b)=>a[0]-b[0]).map(([r,cells])=>'<row r="'+r+'" ht="'+(m.heights[r]||25)+'" customHeight="1">'+cells.sort((a,b)=>a.c-b.c).map(c=>{const a=jcXCol(c.c)+r,st=styles.add(c.style);return c.v===''?'<c r="'+a+'" s="'+st+'"/>':typeof c.v==='number'?'<c r="'+a+'" s="'+st+'"><v>'+c.v+'</v></c>':'<c r="'+a+'" s="'+st+'" t="inlineStr"><is><t xml:space="preserve">'+jcXEsc(c.v)+'</t></is></c>';}).join('')+'</row>').join('');
+ const defaults=[14,12,37,19,16,15,20,43],cols=Array.from({length:m.maxCol},(_,i)=>'<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+(m.widths[i]||defaults[i]||20)+'" customWidth="1"/>').join('');
+ return jcXHead+'<worksheet xmlns="'+jcXNs+'"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:'+jcXCol(m.maxCol)+m.maxRow+'"/><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="25"/><cols>'+cols+'</cols><sheetData>'+rows+'</sheetData>'+(m.merges.length?'<mergeCells count="'+m.merges.length+'">'+m.merges.map(x=>'<mergeCell ref="'+x+'"/>').join('')+'</mergeCells>':'')+'<printOptions horizontalCentered="1"/><pageMargins left="0.25" right="0.25" top="0.4" bottom="0.4" header="0.15" footer="0.15"/><pageSetup paperSize="1" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
+}
+async function jcXWorkbook(models){
+ if(!models.length)throw Error('No worksheets available');const zip=new JSZip(),used=new Set(),styles=jcXStyles(),names=models.map(x=>jcXUnique(x.title,used));
+ const sheets=models.map((m,i)=>{const n=i+1;zip.file('xl/worksheets/sheet'+n+'.xml',jcXSheet(m,styles));return '<sheet name="'+jcXEsc(names[i])+'" sheetId="'+n+'" r:id="rId'+n+'"/>';});
+ zip.file('xl/styles.xml',styles.xml());zip.file('xl/workbook.xml',jcXHead+'<workbook xmlns="'+jcXNs+'" xmlns:r="'+jcXR+'"><bookViews><workbookView activeTab="0"/></bookViews><sheets>'+sheets.join('')+'</sheets></workbook>');
+ const rel=(id,type,target)=>'<Relationship Id="'+id+'" Type="'+jcXR+'/'+type+'" Target="'+target+'"/>';
+ zip.file('_rels/.rels',jcXHead+'<Relationships xmlns="'+jcXP+'">'+rel('rId1','officeDocument','xl/workbook.xml')+'</Relationships>');
+ zip.file('xl/_rels/workbook.xml.rels',jcXHead+'<Relationships xmlns="'+jcXP+'">'+models.map((_,i)=>rel('rId'+(i+1),'worksheet','worksheets/sheet'+(i+1)+'.xml')).join('')+rel('rId'+(models.length+1),'styles','styles.xml')+'</Relationships>');
+ const over=(part,type)=>'<Override PartName="'+part+'" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.'+type+'+xml"/>';
+ zip.file('[Content_Types].xml',jcXHead+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'+over('/xl/workbook.xml','sheet.main')+over('/xl/styles.xml','styles')+models.map((_,i)=>over('/xl/worksheets/sheet'+(i+1)+'.xml','worksheet')).join('')+'</Types>');
+ return zip.generateAsync({type:'uint8array',compression:'DEFLATE',compressionOptions:{level:4}});
+}
+function jcXRecipe(r,host){
+ const api=window.JCRecipeAdvanced,models=[],warnings=[],seen=new Set(),oldTab=state.wbSheet;
+ const protectedId=c=>c.main&&(c.nativeSheetCount??c.sheets.length)>1&&r.id!=='35a336bd-a97e-466d-b6a8-45d1ce39cb9f'&&r.menu_category!=='Buns'&&(/dumpling|bun|wonton|pot sticker/i.test(r.menu_category||'')||/dumpling/i.test(r.department||''))?c.main.id:null;
+ function addSource(sheet,c=null,links=false){
+  if(!sheet||/^(database\d*|lookup lists|product match|lookups)$/i.test(String(sheet.sheet||'').trim()))return;
+  const key=sheet.id||sheet.component_id;if(seen.has(key))return;seen.add(key);const title=sheet.sheet||sheet.name||'Recipe';
+  try{const view=jcMenuCategory(r)==='BAKERY'?{...sheet,bakeryInstructionScope:true}:sheet;models.push(jcXModel(api.exportTable(view,c?.main?.id||sheet.id,c?protectedId(c):null,host),title));}catch(e){warnings.push(title+': '+(e.message||e));}
+  if(links)try{for(const dep of api.linkedMasterTabs(sheet)||[])addSource(dep,null,true);}catch(e){warnings.push(title+' dependencies: '+e.message);}
+ }
+ function addMarkup(html,title){const div=document.createElement('div');div.innerHTML=html;const table=div.querySelector('table.jc-soup-table,table.je-list');if(!table){warnings.push(title+': no calculated ingredient table available');return;}models.push(jcXModel(table,title));}
+ try{
+  state.wbSheet=null;
+  if(jcIsCombo(r)){
+   const cfg=jcComboConfig(r);models.push(jcXSummary(jcMenuName(r),[['Customer chooses two of three. Linked worksheets are regular-order references, not confirmed combo portions.'],...(cfg?.options||[]).map(o=>[o.name])]));
+   if(!cfg?.options?.length)warnings.push('Combo choices unavailable');for(const sheet of jcComboTabs(r))addSource(sheet,null,true);
+  }else if(jcIsPackage(r)){
+   const cfg=jcPackageConfig(r),groups=cfg?.groups||[];if(!groups.length||cfg.partial||cfg.baseMissing)warnings.push('Package configuration incomplete');
+   models.push(jcXSummary(jcMenuName(r),[['Catering choices are alternatives, not simultaneous fixed consumption. Production targets retain their existing provisional status.'],...groups.flatMap(g=>[[g.name+' — '+jcCateringGroupLabel(g)],...(g.options||[]).map(o=>[o.name+(o.conditional?' — conditional selection':'')])])]));
+   for(const g of groups)for(const o of g.options||[]){
+    state.wbSheet='jade:'+o.key;const c=jcJadeContext(r);
+    if(o.conditional)models.push(jcXSummary(o.name,[[g.name+' — '+jcCateringGroupLabel(g)],['Use only the actual selected quantities of the individual options. No fixed mix is assumed.']]));
+    else addMarkup(jcPackagePage(r),o.name);
+    if(!o.conditional&&!c.source)warnings.push(o.name+': linked source not found');for(const x of c.masters||[])addSource(x,null,true);if(c.source)addSource(c.source,null,true);
+   }
+  }else{
+   const c=workbookContext(r);if(!c.main||!c.sheets?.length)throw Error('No resolved main recipe worksheet');
+   if(c.soupBatch){for(const sheet of c.sheets)try{addMarkup(jcSoupServingPage(r,{...c,active:sheet}),sheet.sheet);}catch(e){warnings.push(sheet.sheet+': '+e.message);}for(const dep of api.linkedMasterTabs(c.soupBatch)||[])addSource(dep,null,true);}
+   else for(const sheet of [c.main,...c.sheets.filter(x=>x.id!==c.main.id)])addSource(sheet,c,false);
+  }
+ }finally{state.wbSheet=oldTab;host.replaceChildren();}
+ if(!models.length)throw Error(warnings.join('; ')||'No exportable worksheets');return {models,warnings};
+}
+let jcXRunning=false;
+function jcExportDialog(){
+ if(!user()||!jcFullDataReady||jcXRunning)return;if(typeof JSZip==='undefined'){toast('Excel export engine is not available. Refresh the page.',true);return;}
+ const old=document.getElementById('jcRecipeExportDialog');if(old)old.remove();
+ const entries=[...new Map([...cache.recipes.filter(jcMenuVisible),...jcIndividualRecipes()].map(r=>[r.id,r])).values()].sort((a,b)=>String(jcMenuCategory(a)||'').localeCompare(String(jcMenuCategory(b)||''))||jcMenuName(a).localeCompare(jcMenuName(b)));
+ if(!entries.length){toast('No active recipes to export.',true);return;}
+ const categories=[...new Set(entries.map(r=>jcMenuCategory(r)||'Other'))],dialog=document.createElement('dialog');dialog.id='jcRecipeExportDialog';
+ dialog.style.cssText='width:min(600px,calc(100vw - 28px));max-height:90vh;overflow:auto;border:1px solid #cddbd2;border-radius:14px;padding:24px;color:#172e3d;background:white;box-shadow:0 18px 60px #13251c33;font-family:inherit;';
+ const selectStyle='style="display:block;width:100%;padding:10px;margin:8px 0 14px;border:1px solid #ccd9d1;border-radius:6px"';
+ dialog.innerHTML='<h2 style="font-size:22px;margin:0 0 8px">Download Recipes 2027</h2><p style="font-size:13px;color:#526b5b;line-height:1.5">Current displayed quantities, yields, instructions and resolved sub-recipes. Excel files are point-in-time snapshots, not synchronized copies of RecipeOS.</p><label style="display:block;margin-top:18px;font-weight:700">Download scope<select id="jcXScope" '+selectStyle+'><option value="all">Complete recipe library ('+entries.length+' recipes) · ZIP</option><option value="category">One menu category · ZIP</option><option value="recipe">One recipe · Excel workbook</option></select></label><label id="jcXCatWrap" hidden>Category<select id="jcXCat" '+selectStyle+'>'+categories.map(c=>'<option '+(c===state.menuCategory?'selected':'')+' value="'+H(c)+'">'+H(c)+'</option>').join('')+'</select></label><label id="jcXRecipeWrap" hidden>Recipe<select id="jcXRecipe" '+selectStyle+'>'+categories.map(c=>'<optgroup label="'+H(c)+'">'+entries.filter(r=>(jcMenuCategory(r)||'Other')===c).map(r=>'<option value="'+H(r.id)+'">'+H(jcMenuName(r))+'</option>').join('')+'</optgroup>').join('')+'</select></label><div id="jcXStatus" role="status" aria-live="polite" style="min-height:24px;font-size:13px;margin:14px 0"></div><progress id="jcXProgress" hidden style="width:100%;height:12px;accent-color:#39704b" value="0"></progress><div style="display:flex;gap:10px;justify-content:flex-end;margin-top:20px"><button type="button" id="jcXClose" style="padding:10px 16px;border:1px solid #ccd9d1;border-radius:7px;background:white">Close</button><button type="button" id="jcXStart" style="padding:10px 16px;border:0;border-radius:7px;background:#28664c;color:white;font-weight:700">Download</button></div>';
+ document.body.appendChild(dialog);const pick=id=>dialog.querySelector('#'+id),scope=pick('jcXScope'),cat=pick('jcXCat'),recipe=pick('jcXRecipe'),status=pick('jcXStatus'),progress=pick('jcXProgress'),start=pick('jcXStart'),close=pick('jcXClose');
+ scope.onchange=()=>{pick('jcXCatWrap').hidden=scope.value!=='category';pick('jcXRecipeWrap').hidden=scope.value!=='recipe';};let cancelled=false;
+ close.onclick=()=>{if(jcXRunning){cancelled=true;close.disabled=true;status.textContent='Cancelling export…';}else dialog.close();};
+ dialog.addEventListener('cancel',e=>{if(jcXRunning){e.preventDefault();cancelled=true;status.textContent='Cancelling export…';}});dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+ start.onclick=async()=>{
+  if(jcXRunning)return;const uid=user()?.id;if(!uid||!jcFullDataReady){status.textContent='Sign in and synchronize the library first.';return;}
+  const list=scope.value==='recipe'?entries.filter(r=>r.id===recipe.value):scope.value==='category'?entries.filter(r=>(jcMenuCategory(r)||'Other')===cat.value):entries;if(!list.length)return;
+  jcXRunning=true;cancelled=false;start.disabled=scope.disabled=cat.disabled=recipe.disabled=true;close.textContent='Cancel';progress.hidden=false;progress.max=list.length;progress.value=0;
+  const host=document.createElement('div');host.id='jcXWorksheetHost';host.hidden=true;document.body.appendChild(host);
+  const archive=new JSZip(),used=new Set(),folders=new Map(),folderUsed=new Set(),report=[],started=new Date().toISOString();let success=0,partial=0,failed=0,single=null,singleName='';
+  function check(){if(cancelled)throw Error('Export cancelled. No file downloaded.');if(user()?.id!==uid)throw Error('Recipe session changed. Export stopped.');}
+  try{
+   await window.JCRecipeAdvanced.flushPending();check();await window.JCRecipeAdvanced.refreshPorkJelly?.(true);check();
+   for(let i=0;i<list.length;i++){
+    check();const r=list[i],category=jcMenuCategory(r)||'Other',label=jcMenuName(r)||r.name;status.textContent='Preparing '+(i+1)+' of '+list.length+' — '+label;await new Promise(resolve=>setTimeout(resolve,0));check();
+    try{
+     const {models,warnings}=jcXRecipe(r,host),data=await jcXWorkbook(models);check();
+     if(!folders.has(category))folders.set(category,jcXUnique(jcXFile(category),folderUsed,110));const folder=folders.get(category),base=jcXFile(label);let name=base,n=1;while(used.has((folder+'/'+name).toLowerCase()))name=base+' ('+(++n)+')';used.add((folder+'/'+name).toLowerCase());
+     const file=name+'.xlsx';archive.file('Recipes 2027/'+folder+'/'+file,data);single=data;singleName=file;success++;if(warnings.length)partial++;report.push([category,label,warnings.length?'REVIEW REQUIRED':'EXPORTED',models.length,file,warnings.join(' | ')]);
+    }catch(e){check();failed++;report.push([category,label,'FAILED',0,'',e.message||String(e)]);}progress.value=i+1;
+   }
+   check();if(!success)throw Error('No workbooks generated. '+(report[0]?.[5]||''));
+   const quote=v=>{let x=String(v??'');if(/^[=+\-@\t\r]/.test(x))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';};
+   archive.file('Recipes 2027/Export Report.csv','\uFEFF'+[['Category','Recipe','Status','Worksheets','Workbook','Details'],...report].map(row=>row.map(quote).join(',')).join('\r\n'));
+   archive.file('Recipes 2027/README.txt','Jeng Chi Restaurant — Recipes 2027\nExported UTC: '+started+'\n'+jcCompactLabel()+'\nRequested: '+list.length+'\nGenerated: '+success+'\nWith worksheet warnings: '+partial+'\nFailed: '+failed+'\nCurrent visible recipe calculations, including available user drafts, exported as editable Excel values. Offline workbooks are snapshots; RecipeOS database connections and cross-recipe formulas are not embedded. Source workbooks are unchanged. Review Export Report.csv for unresolved or unavailable worksheets. Catering choices are not fixed combined consumption. Confidential internal use only.\n');
+   status.textContent='Packaging '+success+' workbooks…';const direct=scope.value==='recipe'&&success===1&&!partial&&!failed;
+   const bytes=direct?single:await archive.generateAsync({type:'uint8array',compression:'STORE'},m=>{status.textContent='Packaging Excel workbooks — '+Math.round(m.percent)+'%';});check();
+   const name=direct?singleName:(scope.value==='category'?'Recipes 2027 - '+jcXFile(cat.value):'Recipes 2027')+((partial||failed)?' - Review Required':'')+'.zip';
+   const url=URL.createObjectURL(new Blob([bytes],{type:direct?jcXMime:'application/zip'})),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+   status.textContent='Download generated: '+success+' of '+list.length+' workbooks. '+(partial||failed?'Review required: '+partial+' partial, '+failed+' failed. See Export Report.csv.':'No worksheet-generation warnings.');
+  }catch(e){status.textContent=e.message||String(e);}finally{host.remove();jcXRunning=false;start.disabled=scope.disabled=cat.disabled=recipe.disabled=close.disabled=false;close.textContent='Close';}
+ };dialog.showModal();
+}
+
 function menuPage(){
  const active=state.menuCategory||MENU_CATEGORIES[0][0],q=norm(state.menuSearch||'');
  const dishes=q?(JC_IND_CATS.includes(active)?menuDishes(active):active==='Catering 2027'?[...cache.recipes,...jcIndividualRecipes()]:cache.recipes).filter(r=>jcMenuVisible(r)&&jcSearchMatch(q,jcMenuSearchText(r))).sort((a,b)=>jcMenuSearchRank(q,a)-jcMenuSearchRank(q,b)||jcMenuName(a).localeCompare(jcMenuName(b))):menuDishes(active);
  const title=q?'Search results':active,ico=categoryIcon(active),displayCount=!q&&active==='Catering 2027'?dishes.length+JC_IND_CATS.reduce((n,cat)=>n+menuDishes(cat).length,0):dishes.length;
  let html='<section class="je-menu-page"><div class="je-menu-top"><div><p class="je-eyebrow">JENG CHI · 2027 MASTER RECIPE BOOK</p><h1>Our Recipe Menu</h1><p>Choose a menu category, then open a dish to see the original Excel recipe and every sub-recipe tab.</p></div>';
- html+='<div class="je-menu-search je-search"><i class="fa-solid fa-magnifying-glass"></i><input id="jeMenuSearch" placeholder="Search by recipe name…" autocomplete="off" value="'+H(state.menuSearch||'')+'"></div></div>';
+ html+='<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end"><div class="je-menu-search je-search" style="width:auto;flex:1 1 255px"><i class="fa-solid fa-magnifying-glass"></i><input id="jeMenuSearch" placeholder="Search by recipe name…" autocomplete="off" value="'+H(state.menuSearch||'')+'"></div>'+(user()?'<button type="button" class="je-button secondary" data-recipe-export="1" '+(!jcFullDataReady?'disabled title="Recipe library is synchronizing"':'title="Export current recipe worksheets as Excel"')+' style="white-space:nowrap;color:#28664c"><i class="fa-solid fa-file-excel"></i> Download Recipes</button>':'')+'</div></div>';
  html+='<div class="je-menu-selection"'+jcCategoryTheme(q?'':active)+'><div class="je-menu-selection-title"><span class="je-menu-selection-icon"><i class="fa-solid '+ico+'"></i></span><div><small>'+(q?'RECIPE SEARCH':'SELECTED MENU CATEGORY')+'</small><h2>'+H(title)+'</h2></div><span class="je-menu-selection-count">'+displayCount+' dish'+(displayCount!==1?'es':'')+'</span></div>';
  if(JC_IND_CATS.includes(active))return html+jcIndividualLanding(dishes,active)+'</div></section>';
  if(!q&&active==='Catering 2027')return html+jcCateringLanding(dishes)+'</div></section>';
@@ -13990,6 +14138,7 @@ if(b.matches(jcCopyMenuSelector)&&e.detail>0){
  if(dragged||selected)return;
 }
 const ds=b.dataset;
+if(ds.recipeExport){jcExportDialog();return;}
 if(ds.menuCat&&b.closest('.je-menu-navscroll')){
  const cat=ds.menuCat,next=jcToggleMenuCategory(cat);
  if(next&&state.view==='menu'&&state.menuCategory!==cat){state.menuCategory=cat;state.menuSearch='';go('menu');}
