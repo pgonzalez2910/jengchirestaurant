@@ -7273,9 +7273,45 @@ function jcCustomCakeMasterYield(src,requestedUnit){
  if(id==='73731379-4901-50a1-a4e4-781fe257494b'&&y.estimated&&!String(st.cells?.['4:6']??'').trim())return {q:50,unit:'oz',estimated:true};
  return y;
 }
+
+// Kitchen display only. Exact source quantities remain authoritative for scaling, yield and costing.
+// Published reference weights: https://www.kingarthurbaking.com/learn/ingredient-weight-chart
+// Cream of tartar: USDA SR Legacy household measure 3 g/tsp; brand-dependent.
+// Rum: planning density for ordinary 40% ABV spirit, not a measured product density.
+function jcCakeKitchenMeasure(q,unit,code,name){
+ const u=String(unit||'').toLowerCase().trim(),n=Number(q),p=String(code||'').toUpperCase(),label=String(name||'').trim();
+ if(q===''||q==null||!Number.isFinite(n)||n<0)return {q,unit,estimated:false};
+ const out=(v,t,estimated=false)=>({q:v,unit:t,estimated,sourceQ:n,sourceUnit:u});
+ const volume=fl=>fl>=128?out(fl/128,'gal'):fl>=32?out(fl/32,'qt'):fl>=8?out(fl/8,'cup'):fl>=.5?out(fl*2,'tbsp'):out(fl*6,'tsp');
+ const vol={'fl oz':1,tsp:1/6,tbsp:.5,cup:8,cups:8,pt:16,qt:32,gal:128};
+ if(Object.hasOwn(vol,u))return volume(n*vol[u]);
+ if(u!=='oz'&&u!=='lb')return out(n,u);
+ const oz=n*(u==='lb'?16:1),g=oz*28.349523125;
+ const cupWeights={P6922:120,P1333:198,P6774:84,P3060:227,P1228:198};
+ const spoonWeights={P1005:4,P1006:6,P6698:3,P3223:14/3};
+ if(Object.hasOwn(spoonWeights,p)){
+  const tsp=g/spoonWeights[p];return tsp>=3?out(tsp/3,'tbsp',true):out(tsp,'tsp',true);
+ }
+ if(Object.hasOwn(cupWeights,p)){
+  const cups=g/cupWeights[p];
+  if(cups>=4)return out(cups/4,'qt',true);
+  if(cups>=.25)return out(cups,'cup',true);
+  return cups*16>=1?out(cups*16,'tbsp',true):out(cups*48,'tsp',true);
+ }
+ if(p==='R1326'||/^(tap water|water|hot water|cold water)$/i.test(label)||p==='P1461'&&/rum/i.test(label)){
+  const density=p==='P1461'?.95:8.345*453.59237/3785.411784;
+  const v=volume(g/(density*29.5735295625));return {...v,estimated:true};
+ }
+ // No generic density for prepared syrups, whipped topping, fruit, chocolate pieces or mascarpone.
+ return oz>=16?out(oz/16,'lb'):out(oz,'oz');
+}
+function jcCakeKitchenLabel(m){return m.q===''||m.q==null?'':String(Number(Number(m.q).toFixed(3)));}
+function jcCakeKitchenReference(m){return m.estimated?'Approximate volume; exact recipe weight: '+Number(m.sourceQ.toFixed(6))+' '+m.sourceUnit+'. Use weight for precise production.':'';}
+function jcCakeKitchenRow(sheet,row){const p=productForRow(sheet,row);return jcCakeKitchenMeasure(cellValue(sheet,row,0),cellValue(sheet,row,1),p.code,p.name);}
+
 function jcCustomCakeInstructions(sheet){
  const lines=liveIngredientLines(sheet),byCode=code=>lines.find(l=>l.code===code),byName=regex=>lines.find(l=>regex.test(String(l.name||'')));
- const amount=l=>l&&Number.isFinite(Number(l.q))?fmt(Number(l.q))+' '+l.unit:'the listed amount';
+ const amount=l=>{if(!l||!Number.isFinite(Number(l.q)))return 'the listed amount';const m=jcCakeKitchenMeasure(l.q,l.unit,l.code,l.name);return jcCakeKitchenLabel(m)+' '+m.unit;};
  const parent=sheet.custom_cake?sheet:(bridge()?.getLibrary()?.sheets||[]).find(x=>x.component_id===sheet.custom_cake_prep?.parent_id);
  if(!parent)return [];
  const spec=parent.custom_cake,shape=spec.dimensions,servings=spec.servings;
@@ -11246,6 +11282,8 @@ function rowHtml(sheet,rawRow,maxCol,merge,rowsExist,lastUsed,noteAt,compactSpar
   if(sheet.custom_cake_prep)editable=false;
   if(sheet.custom_cake)editable=canEdit()&&Number(r)===6&&col===6;
   var val=rendered(sheet,r,col,cell);
+  const kitchenMeasure=(sheet.custom_cake||sheet.custom_cake_prep)&&isIngredient&&[0,1].includes(col)?jcCakeKitchenRow(sheet,r):null;
+  if(kitchenMeasure)val=col===0?jcCakeKitchenLabel(kitchenMeasure):kitchenMeasure.unit;
   var sty=allStyles(sheet)[merge.pictureStyles?.get(k(r,col))??cell.s??0]||'';
   if(merge.pictureStyles?.has(k(r,col)))sty+=';background:#000!important;';
   if(jcSauceQuartMaster(sheet)&&col===6&&[4,6].includes(Number(r)))sty+=';text-align:left!important;padding-left:10px!important;';
@@ -11259,9 +11297,9 @@ function rowHtml(sheet,rawRow,maxCol,merge,rowsExist,lastUsed,noteAt,compactSpar
  if(jcTurnoverSpec(sheet)&&Number(col)===6&&[5,6].includes(Number(r))&&/DOUGH\s*\//i.test(String(original(sheet,r,4)||'')))editable=false;
  var isQty=(col===0 && (sheet.ingredients||[]).some(x=>x.r===r));
   var cls2='jc-wb-cell'+(editable?' jc-wb-editable':'')+(isQty?' jc-wb-qty':'')+((isYield(sheet,r,col)||jcDoughWeightCell(sheet,r,col))&&editable?' jc-wb-yield-edit':'');
-  var title=(!isBlankNoteCell(sheet,r,col)&&cell.f?'Original Excel formula: '+cell.f+' (changes are saved separately)':'');
+  var title=kitchenMeasure&&kitchenMeasure.estimated?jcCakeKitchenReference(kitchenMeasure):(!isBlankNoteCell(sheet,r,col)&&cell.f?'Original Excel formula: '+cell.f+' (changes are saved separately)':'');
   html+='<td class="'+cls2+'" data-r="'+r+'" data-c="'+col+'"'+(span?' colspan="'+span[0]+'" rowspan="'+span[1]+'"':'')+
-    ' style="'+H(sty)+'" title="'+H(title)+'">'+(editable&&isYield(sheet,r,col)&&(isProtected(sheet)||isPorkJelly(sheet))?'<input class="jc-direct-yield'+(isPorkJelly(sheet)?' jc-batch-yield':'')+'" type="'+(isPorkJelly(sheet)?'text':'number')+'" inputmode="decimal" min="'+(isPorkJelly(sheet)?'0.001':'1')+'" step="'+(isPorkJelly(sheet)?'any':'1')+'" aria-label="'+(isPorkJelly(sheet)?'Target batch yield in pounds':'Serving yield in pieces')+'" value="'+H(yieldValue(sheet)||'')+'">'+(sheet.component_id===jcAlmondLargeId?'<span class="jc-yield-unit">pcs / '+H(Math.floor(yieldValue(sheet)||0))+' bags</span>':isPorkJelly(sheet)?'<span class="jc-yield-unit">lb</span>':jcCountUnit(sheet,cellValue(sheet,r,col))?'<span class="jc-yield-unit">'+H(jcCountUnit(sheet,cellValue(sheet,r,col)))+'</span>':''):'<span class="jc-wb-value">'+H(val)+'</span>')+jcPrintChineseSuffix(sheet,rawRow,col,merge,val)+(editable&&isIngredient&&(col===1||col===7)?'<span class="jc-wb-picker-caret" aria-hidden="true">▾</span>':'')+(col===7&&isIngredient&&!remove?jcRowDeleteButton(sheet,r):'')+'</td>';
+    ' style="'+H(sty)+'" title="'+H(title)+'">'+(editable&&isYield(sheet,r,col)&&(isProtected(sheet)||isPorkJelly(sheet))?'<input class="jc-direct-yield'+(isPorkJelly(sheet)?' jc-batch-yield':'')+'" type="'+(isPorkJelly(sheet)?'text':'number')+'" inputmode="decimal" min="'+(isPorkJelly(sheet)?'0.001':'1')+'" step="'+(isPorkJelly(sheet)?'any':'1')+'" aria-label="'+(isPorkJelly(sheet)?'Target batch yield in pounds':'Serving yield in pieces')+'" value="'+H(yieldValue(sheet)||'')+'">'+(sheet.component_id===jcAlmondLargeId?'<span class="jc-yield-unit">pcs / '+H(Math.floor(yieldValue(sheet)||0))+' bags</span>':isPorkJelly(sheet)?'<span class="jc-yield-unit">lb</span>':jcCountUnit(sheet,cellValue(sheet,r,col))?'<span class="jc-yield-unit">'+H(jcCountUnit(sheet,cellValue(sheet,r,col)))+'</span>':''):'<span class="jc-wb-value">'+H(val)+'</span>')+(kitchenMeasure?.estimated&&col===0?'<span class="jc-cake-weight-reference" style="display:block;font-size:9px;color:#52606d" title="'+H(jcCakeKitchenReference(kitchenMeasure))+'">'+H(Number(kitchenMeasure.sourceQ.toFixed(4))+' '+kitchenMeasure.sourceUnit+' wt')+'</span>':'')+jcPrintChineseSuffix(sheet,rawRow,col,merge,val)+(editable&&isIngredient&&(col===1||col===7)?'<span class="jc-wb-picker-caret" aria-hidden="true">▾</span>':'')+(col===7&&isIngredient&&!remove?jcRowDeleteButton(sheet,r):'')+'</td>';
  }
  return html+'</tr>';
 }
@@ -11273,7 +11311,9 @@ function addedHtml(sheet,item){
   var style=mark[map.get(c)?.s||0]||'';
   var v=c===2?product.name:c===3?product.code:c===7?product.selector:cl[c]??'';if(product.code==='P6791'&&[0,1].includes(c)){const m=jcGarlicEffective(sheet);if(m)v=c===0?m.q:m.unit;}
   if(c===0&&v!==''&&Number.isFinite(Number(v)))v=fmt(linkedPreparedQuantity(v,product.code));
-  h+='<td class="jc-wb-cell'+(canEdit()&&!sheet.custom_cake&&!sheet.custom_cake_prep&&!sheet.boatFactor&&!sheet.blueberryBatchId&&!sheet.almondBatchId&&sheet.component_id!==jcAlmondSmallId&&[0,1,4,7].includes(c)?' jc-wb-editable':'')+'" data-r="'+H(id)+'" data-c="'+c+'" style="'+H(style)+'"><span class="jc-wb-value">'+H(v)+'</span>'+(c===7?jcRowDeleteButton(sheet,id):'')+'</td>';
+  const kitchenMeasure=(sheet.custom_cake||sheet.custom_cake_prep)&&[0,1].includes(c)?jcCakeKitchenMeasure(cl[0],cl[1],product.code,product.name):null;
+  if(kitchenMeasure)v=c===0?jcCakeKitchenLabel(kitchenMeasure):kitchenMeasure.unit;
+  h+='<td class="jc-wb-cell'+(canEdit()&&!sheet.custom_cake&&!sheet.custom_cake_prep&&!sheet.boatFactor&&!sheet.blueberryBatchId&&!sheet.almondBatchId&&sheet.component_id!==jcAlmondSmallId&&[0,1,4,7].includes(c)?' jc-wb-editable':'')+'" data-r="'+H(id)+'" data-c="'+c+'" style="'+H(style)+'" title="'+H(kitchenMeasure?jcCakeKitchenReference(kitchenMeasure):'')+'"><span class="jc-wb-value">'+H(v)+'</span>'+(kitchenMeasure?.estimated&&c===0?'<span class="jc-cake-weight-reference" style="display:block;font-size:9px;color:#52606d">'+H(Number(kitchenMeasure.sourceQ.toFixed(4))+' '+kitchenMeasure.sourceUnit+' wt')+'</span>':'')+(c===7?jcRowDeleteButton(sheet,id):'')+'</td>';
  }
  return h+'</tr>';
 }
@@ -12065,7 +12105,7 @@ function render(sheet,targetId){
  const insertSpare=()=>{if(!insertedSpare){insertLive();html+=jcCompactSpareHtml(sheet,plan.missing);insertedSpare=true;}};
  const insertAdded=items=>{if(!isProtected(sheet))for(const x of items||[]){if(!renderedAdded.has(x.id)){html+=addedHtml(sheet,x);renderedAdded.add(x.id);}}};
   const existingPrep=(sheet.custom_cake||sheet.custom_cake_prep)?[]:(sheet.id===activeMainDish&&![jcWontonSauceId,jcWontonBatchId,'85eaebdf-1cc7-5a7e-a041-866805cefdb0'].includes(sheet.component_id))||sheet.variantServing?[]:(jcPrepProcedures[jcPrepKey(sheet)]||[]);
-  const basePrepSteps=(sheet.custom_cake||sheet.custom_cake_prep)?[]:sheet.almondBatchId?jcPendingPrepSteps(sheet):sheet.bakeryInstructionScope?jcBakeryPrepSteps(sheet,existingPrep):sheet.variantServing?[]:String(sheet.component_id).startsWith('c4702027-2000-')?jcPendingPrepSteps(sheet):existingPrep.length?existingPrep:jcPendingPrepSteps(sheet);const prepSteps=(sheet.custom_cake||sheet.custom_cake_prep)?jcCustomCakeInstructions(sheet):jcSpecialProductionSteps(sheet,basePrepSteps);let insertedPrep=false;
+  const basePrepSteps=(sheet.custom_cake||sheet.custom_cake_prep)?[]:sheet.almondBatchId?jcPendingPrepSteps(sheet):sheet.bakeryInstructionScope?jcBakeryPrepSteps(sheet,existingPrep):sheet.variantServing?[]:String(sheet.component_id).startsWith('c4702027-2000-')?jcPendingPrepSteps(sheet):existingPrep.length?existingPrep:jcPendingPrepSteps(sheet);const prepSteps=(sheet.custom_cake||sheet.custom_cake_prep)?[...jcCustomCakeInstructions(sheet),...(liveIngredientLines(sheet).some(l=>jcCakeKitchenMeasure(l.q,l.unit,l.code,l.name).estimated)?['Cup and spoon conversions are approximate; the smaller weight reference beneath QTY is the controlling production measurement. Use level measures and verify product-specific densities before adopting volume-only production.']:[])]:jcSpecialProductionSteps(sheet,basePrepSteps);let insertedPrep=false;
  for(var row of sheet.rows||[]){
   const n=Number(row.r);
   if(bunBoundary!==null&&n>=bunBoundary)continue;
@@ -12997,7 +13037,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=188;
+const JC_COMPACT_BUILD=189;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
