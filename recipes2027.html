@@ -6481,12 +6481,16 @@ async function uploadEdit(componentId,idx,updated,old){
   $('jcLibSyncStatus').textContent='Connected · '+editorRole+' · last ingredient saved to Supabase';
 }
 async function afterLogin(){
+  const previousUser=loginUser?.id||null,previousRole=editorRole;
   const {data:{user}}=await client.auth.getUser();loginUser=user;
   editorRole=null;
   if(user){
     const {data,error}=await client.from('jc_recipe_library_editors').select('access_role').eq('user_id',user.id).eq('active',true).maybeSingle();
     if(error)throw error;
     editorRole=data?.access_role||null;
+  }
+  if(previousUser&&(previousUser!==user?.id||previousRole!==editorRole)){
+    void jcClearSnapshotCache();lib={...lib,sheets:[],file_count:0,worksheet_count:0,canonical_component_count:0,styles_by_file:{}};indexLibrary();chooseFile(null);
   }
   const writable=!!loginUser&&['admin','editor'].includes(editorRole);
   $('jcLibUserManagement').style.display=(loginUser&&editorRole==='admin')?'block':'none';
@@ -6511,23 +6515,83 @@ async function loadCloudLibrary(){
  cloudLibraryPending=loadCloudLibraryImpl().catch(e=>{cloudLibraryError=e;throw e;}).finally(()=>{cloudLibraryPending=null;});
  return cloudLibraryPending;
 }
+// Private, user-scoped snapshot cache. The server manifest is always checked before reuse.
+const jcSnapshotCacheName='jc-recipe-snapshots-v1';
+let jcSnapshotMemory=null;
+function jcSnapshotKey(){return loginUser?.id&&editorRole?loginUser.id+':'+editorRole:null;}
+function jcSnapshotDb(){
+ return new Promise((resolve,reject)=>{
+  if(!window.indexedDB){reject(Error('IndexedDB unavailable'));return;}
+  const req=indexedDB.open(jcSnapshotCacheName,1);
+  let settled=false;const finish=(fn,v)=>{if(!settled){settled=true;clearTimeout(timer);fn(v);}};
+  const timer=setTimeout(()=>finish(reject,Error('Snapshot cache open timeout')),1500);
+  req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains('libraries'))req.result.createObjectStore('libraries');};
+  req.onsuccess=()=>{if(settled){req.result.close();return;}finish(resolve,req.result);};
+  req.onerror=()=>finish(reject,req.error||Error('Snapshot cache unavailable'));
+  req.onblocked=()=>finish(reject,Error('Snapshot cache blocked'));
+ });
+}
+async function jcSnapshotStore(mode,key,value){
+ let db;
+ try{
+  db=await jcSnapshotDb();
+  return await new Promise((resolve,reject)=>{
+   const tx=db.transaction('libraries',mode==='get'?'readonly':'readwrite'),store=tx.objectStore('libraries');
+   const req=mode==='get'?store.get(key):mode==='put'?store.put(value,key):store.clear();
+   let result;
+   req.onsuccess=()=>{result=req.result;};
+   tx.oncomplete=()=>resolve(result);
+   tx.onerror=()=>reject(tx.error||Error('Snapshot cache transaction failed'));
+   tx.onabort=()=>reject(tx.error||Error('Snapshot cache transaction aborted'));
+  });
+ }catch(e){console.warn('Optional recipe snapshot cache:',e.message||e);return null;}finally{db?.close();}
+}
+function jcClearSnapshotCache(){
+ jcSnapshotMemory=null;
+ return jcSnapshotStore('clear',null,null);
+}
+function jcSnapshotMatches(row,m){
+ return !!row&&!!row.snapshot&&row.id===m.id&&row.component_id===m.component_id&&row.workbook_name===m.workbook_name&&row.worksheet_name===m.worksheet_name&&row.worksheet_order===m.worksheet_order&&row.source_sha256===m.source_sha256&&row.updated_at===m.updated_at;
+}
+async function jcFetchSnapshotRows(key){
+ const columns='id,component_id,workbook_name,worksheet_name,worksheet_order,source_sha256,updated_at';
+ const cached=jcSnapshotMemory?.key===key?jcSnapshotMemory.rows:await jcSnapshotStore('get',key);
+ const previous=new Map((Array.isArray(cached)?cached:[]).map(row=>[row.id,row]));
+ const manifest=[];
+ for(let offset=0;;offset+=500){
+  const res=await client.from('jc_recipe_library_locations').select(columns).order('id').range(offset,offset+499);
+  if(res.error)throw res.error;
+  const rows=res.data||[];manifest.push(...rows);if(rows.length<500)break;
+ }
+ if(key!==jcSnapshotKey())throw Error('Recipe session changed during synchronization');
+ if(new Set(manifest.map(m=>m.id)).size!==manifest.length)throw Error('Recipe index changed during synchronization; refresh to retry.');
+ const missing=manifest.filter(m=>!jcSnapshotMatches(previous.get(m.id),m)),fresh=new Map();
+ const chunks=[];for(let i=0;i<missing.length;i+=50)chunks.push(missing.slice(i,i+50));
+ for(let i=0;i<chunks.length;i+=4){
+  const pages=await Promise.all(chunks.slice(i,i+4).map(chunk=>client.from('jc_recipe_library_locations').select(columns+',snapshot').in('id',chunk.map(m=>m.id))));
+  for(const page of pages){if(page.error)throw page.error;for(const row of page.data||[])fresh.set(row.id,row);}
+  if(key!==jcSnapshotKey())throw Error('Recipe session changed during synchronization');
+ }
+ const rows=manifest.map(m=>fresh.get(m.id)||previous.get(m.id));
+ if(rows.some((row,i)=>!jcSnapshotMatches(row,manifest[i])))throw Error('Recipe library changed during synchronization; refresh to retry.');
+ if(key!==jcSnapshotKey())throw Error('Recipe session changed during synchronization');
+ jcSnapshotMemory={key,rows};
+ if(missing.length||previous.size!==manifest.length)void jcSnapshotStore('put',key,rows).then(()=>{if(key!==jcSnapshotKey())return jcClearSnapshotCache();});
+ console.info('Recipe library sync:',{worksheets:rows.length,downloaded:missing.length,reused:rows.length-missing.length});
+ return rows;
+}
 async function loadCloudLibraryImpl(){
-  const sheets=[],styles={};let start=0;
-  const getPage=offset=>client.from('jc_recipe_library_locations').select('id,component_id,workbook_name,worksheet_name,worksheet_order,source_sha256,snapshot,updated_at').order('id').range(offset,offset+49);
-  for(;;){
-    const pages=await Promise.all([0,50,100].map(n=>getPage(start+n)));
-    for(const page of pages)if(page.error)throw page.error;
-    const data=pages.flatMap(page=>page.data||[]);
-    if(!data.length)break;
-    for(const row of data){
+  const key=jcSnapshotKey();if(!key)return;
+  const data=await jcFetchSnapshotRows(key);
+  if(key!==jcSnapshotKey())throw Error('Recipe session changed during synchronization');
+  const sheets=[],styles={};
+  for(const row of data){
       const snap=row.snapshot||{};
       if(snap.archived===true&&['dddda127-1fd8-5bb4-81f1-9571ef35c214','1ca20878-2346-5bb3-aa14-135bb6bca931','c4702027-e100-4000-8000-000000000002'].includes(row.component_id))continue;
       const sheet={...snap,id:row.id,component_id:row.component_id,file:row.workbook_name,sheet:row.worksheet_name,order:row.worksheet_order,file_sha256:row.source_sha256,updated_at:row.updated_at};
       if(snap.styles&&!styles[sheet.file])styles[sheet.file]=snap.styles;
       delete sheet.styles;
       sheets.push(sheet);
-    }
-    start+=data.length;if(data.length<150)break;
   }
   lib={...lib,sheets,styles_by_file:styles,file_count:new Set(sheets.map(x=>x.file)).size,worksheet_count:sheets.length,canonical_component_count:new Set(sheets.map(x=>x.component_id)).size};
   const previousFile=currentFile,previousSheet=currentSheet?.sheet;
@@ -6684,7 +6748,7 @@ $('jcLibOwnPasswordForm').addEventListener('submit',async e=>{
   }catch(err){status('Password update failed: '+(err.message||err),true);}
 });
 $('jcLibSignOut').addEventListener('click',async()=>{
-  try{await getClient().auth.signOut();loginUser=null;editorRole=null;$('jcLibUsername').disabled=false;$('jcLibPassword').disabled=false;lib={...lib,sheets:[],file_count:0,worksheet_count:0,canonical_component_count:0,styles_by_file:{}};indexLibrary();chooseFile(null);await afterLogin();status('Signed out. Recipe content cleared from this view.');}
+  try{await getClient().auth.signOut();loginUser=null;editorRole=null;void jcClearSnapshotCache();$('jcLibUsername').disabled=false;$('jcLibPassword').disabled=false;lib={...lib,sheets:[],file_count:0,worksheet_count:0,canonical_component_count:0,styles_by_file:{}};indexLibrary();chooseFile(null);await afterLogin();status('Signed out. Recipe content cleared from this view.');}
   catch(e){status('Sign-out error: '+e.message,true)}
 });
 $('jcLibReload').addEventListener('click',async()=>{try{await reloadServerEdits()}catch(e){status('Unable to read saved edits: '+e.message,true)}});
@@ -12766,7 +12830,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=176;
+const JC_COMPACT_BUILD=177;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -12921,17 +12985,42 @@ for(const s of sourceSheets()){
 cache.masterCandidates=[...groups.values()].filter(c=>!names.has(c.key)&&(c.files.size>1||/\b(sauce|broth|stock|dough|jelly|filling|oil|juice|prep|powder|paste|syrup|trim|noodles|noodle)\b/i.test(c.name))).map(c=>({...c,filesCount:c.files.size,variants:c.signatures.size,files:[...c.files]})).sort((a,b)=>b.filesCount-a.filesCount||a.name.localeCompare(b.name));
 cache.sourceProducts=[...products.values()].sort((a,b)=>a.name.localeCompare(b.name));}
 function toast(message,error=false){state.alert=message;state.alertError=error;const n=$('jeToast');if(n){n.textContent=message;n.className='je-toast'+(error?' error':'');n.hidden=false;}clearTimeout(toast.t);toast.t=setTimeout(()=>{if($('jeToast'))$('jeToast').hidden=true},6400);}
-async function refresh(){if(state.loading||!user())return;state.loading=true;try{const c=client();const [r,l,d,p]=await Promise.all([
+let jcFullDataReady=false,jcFullDataError='',jcStartupPending=null;
+async function refresh(){
+ if(!user())return;
+ if(jcStartupPending)return jcStartupPending;
+ const uid=user().id;
+ const work=(async()=>{
+ state.loading=true;jcFullDataReady=false;jcFullDataError='';
+ try{
+ const c=client();
+ // Download protected recipe data concurrently; the lightweight menu does not wait for snapshots.
+ const full=Promise.allSettled([
+  Promise.resolve().then(()=>bridge()?.ensureLibrary?.()),
+  Promise.resolve().then(()=>window.JCRecipeAdvanced?.load?.())
+ ]);
+ const [r,l,d,p]=await Promise.all([
  c.from('jc_recipe_core_recipes').select('id,name,normalized_name,department,menu_category,recipe_kind,status,published_version,published_data,updated_at,source_filename').order('name'),
  c.from('jc_recipe_core_links').select('parent_recipe_id,ingredient_key,child_recipe_id,quantity,unit'),
- c.from('jc_recipe_core_drafts').select('recipe_id,editor_id,base_version,content,updated_at').eq('editor_id',user().id),
- c.from('jc_recipe_core_products').select('id,canonical_name,ct_code,code_status').order('canonical_name'),
- bridge()?.ensureLibrary?.().catch(e=>console.warn('Source loading:',e.message||e)),
- window.JCRecipeAdvanced?.load?.().catch(e=>console.warn('Advanced workbook data:',e.message||e))]);
+ c.from('jc_recipe_core_drafts').select('recipe_id,editor_id,base_version,content,updated_at').eq('editor_id',uid),
+ c.from('jc_recipe_core_products').select('id,canonical_name,ct_code,code_status').order('canonical_name')]);
+ if(user()?.id!==uid)return;
  if(r.error)throw r.error;if(l.error)throw l.error;if(d.error)throw d.error;
  cache.recipes=r.data||[];cache.links=l.data||[];cache.drafts=d.data||[];cache.products=(p.data||[]).filter(p=>!['SHPREP-INTERNAL','P1218'].includes(p.ct_code)&&!(p.ct_code==null&&p.canonical_name==='Food-Safe Cotton Cooking Twine (Cut Ties)'));
- collectCandidates();state.authReady=true;jcRestoreLocation();render();}
- catch(e){state.authReady=true;render();toast('Unable to load RecipeOS: '+(e.message||e),true)}finally{state.loading=false;}}
+ state.authReady=true;
+ // Restore ordinary menu routes early. Source-dependent catering or workbook routes wait for the full index.
+ let saved=null;try{saved=JSON.parse(sessionStorage.getItem(jcResumeKey(uid))||'null');}catch(e){}
+ if(state.view==='menu'&&(!saved||saved.view==='menu'&&!JC_IND_CATS.includes(saved.category))){jcRestoreLocation();render();}
+ const results=await full;
+ if(user()?.id!==uid)return;
+ const failed=results.find(x=>x.status==='rejected');if(failed)throw failed.reason;
+ jcFullDataReady=true;collectCandidates();jcRestoreLocation();render();
+ }catch(e){if(user()?.id!==uid)return;jcFullDataError=e.message||String(e);state.authReady=true;render();toast('Unable to load RecipeOS: '+jcFullDataError,true);}
+ finally{state.loading=false;}
+ })();
+ jcStartupPending=work;
+ try{return await work;}finally{if(jcStartupPending===work)jcStartupPending=null;}
+}
 function navItem(id,label,icon){const n=id==='recipes'?cache.recipes.length:id==='masters'?cache.recipes.filter(r=>r.recipe_kind==='subrecipe').length:'';return `<button type="button" class="je-nav ${state.view===id?'active':''}" data-go="${id}"><i class="fa-solid ${icon}"></i><span>${H(label)}</span>${n!==''?`<em>${n}</em>`:''}</button>`;}
 
 const MENU_CATEGORIES=[
@@ -13240,6 +13329,7 @@ function heading(kicker,title,desc,actions=''){return `<div class="je-heading"><
 function btn(label,icon,action,cls='secondary'){return `<button type="button" class="je-button ${cls}" ${action}><i class="fa-solid ${icon}"></i>${H(label)}</button>`;}
 function metric(label,value,sub,icon,color='green'){return `<div class="je-metric ${color}"><div class="label"><span>${H(label)}</span><i class="fa-solid ${icon}"></i></div><strong>${H(value)}</strong><div class="sub">${H(sub)}</div></div>`;}
 function body(){if(!state.authReady)return '<div class="je-loading"><i class="fa-solid fa-circle-notch fa-spin"></i>Connecting to protected recipe library…</div>';
+if(user()&&!jcFullDataReady&&state.view!=='menu')return '<div class="je-loading"><i class="fa-solid '+(jcFullDataError?'fa-triangle-exclamation':'fa-circle-notch fa-spin')+'"></i>'+H(jcFullDataError?'Recipe library could not synchronize. Refresh to retry.':'Synchronizing protected recipe worksheets…')+'</div>';
 if(state.view==='menu')return menuPage();if(state.view==='overview')return overview();if(state.view==='recipes')return recipesPage();if(state.view==='masters')return mastersPage();if(state.view==='production')return productionPage();if(state.view==='products')return productsPage();if(state.view==='quality')return qualityPage();if(state.view==='reports')return reportsPage();if(state.view==='activity')return activityPage();if(state.view==='archive')return archivePage();if(state.view==='workbook')return workbookPage();if(state.view==='detail')return detailPage();if(state.view==='editor')return editorPage();return menuPage();}
 const jcPanelExpansion=new Map();let jcPanelScope='';
 function jcCapturePanelExpansion(){if(!jcPanelScope)return;for(const [key,selector] of [['dependencies','#jcDependencyReport'],['breakdown','#jcLiveBreakdown'],['converter','.je-wb-unit-tool'],['tools','.je-menu-tools']]){const panel=root.querySelector(selector);if(panel)jcPanelExpansion.set((key==='tools'?'menu':jcPanelScope)+'|'+key,!!panel.open);}}
@@ -13627,7 +13717,7 @@ function jcReturnToRecipeMenu(){
  }));
 }
 function go(view){state.view=view;state.menu=false;if(view!=='archive')document.body.classList.remove('je-excel');if(view!=='editor')state.content=null;render();window.scrollTo({top:0,behavior:'instant'});}
-async function selectRecipe(id,tab){try{await window.JCRecipeAdvanced?.refreshPorkJelly?.(true);}catch(e){toast('Unable to verify shared master: '+(e.message||e),true);return;}state.selectedId=id;state.detailTab=tab||'ingredients';state.wbSheet=null;state.wbQuery='';state.history=[];state.view='workbook';state.content=null;render();}
+async function selectRecipe(id,tab){if(user()&&!jcFullDataReady){state.selectedId=id;state.detailTab=tab||'ingredients';state.wbSheet=null;state.wbQuery='';state.history=[];state.view='workbook';state.content=null;render();return;}try{await window.JCRecipeAdvanced?.refreshPorkJelly?.(true);}catch(e){toast('Unable to verify shared master: '+(e.message||e),true);return;}state.selectedId=id;state.detailTab=tab||'ingredients';state.wbSheet=null;state.wbQuery='';state.history=[];state.view='workbook';state.content=null;render();}
 async function loadHistory(){const r=recipeById(state.selectedId);if(!r)return;state.historyLoading=true;render();const {data,error}=await client().from('jc_recipe_core_versions').select('version,published_at,approved_by').eq('recipe_id',r.id).order('version',{ascending:false}).limit(40);state.historyLoading=false;state.history=data||[];if(error)toast(error.message,true);render();}
 async function openEditor(){const r=recipeById(state.selectedId);if(jcIsPackage(r)||jcIsCombo(r)){state.view='workbook';render();return;}if(!r||!writable())return;const d=draftFor(r.id);state.content=structuredClone(d||r.published_data|| (sourceSheet(r)?sourceDraft(r,sourceSheet(r)):{name:r.name,recipe_kind:r.recipe_kind==='unclassified'?'finished':r.recipe_kind,yield:{quantity:'',unit:''},ingredients:[]}));state.content.recipe_kind=state.content.recipe_kind||'finished';state.originalContent=structuredClone(state.content);state.view='editor';state.dirty=false;state.productionQty='';render();}
 function setDirty(){state.dirty=true;const status=$('jeSaveStatus');if(status)status.innerHTML='<i class="fa-solid fa-rotate fa-spin"></i> Saving draft…';clearTimeout(state.saveTimer);state.saveTimer=setTimeout(()=>saveDraft(false),900);}
@@ -13766,8 +13856,8 @@ if(t.id==='jeProductionRecipe'){state.selectedId=t.value;state.productionQty='';
 if(t.dataset.editKind&&state.content){state.content.recipe_kind=t.value;setDirty();return;}
 if(t.dataset.ing!==undefined&&t.dataset.field&&state.content){const x=state.content.ingredients?.[Number(t.dataset.ing)];if(!x)return;const f=t.dataset.field;x[f]=f==='quantity'?(t.value===''?'':Number(t.value)):t.value;if(f==='master_id')x.name=recipeName(t.value);setDirty();return;}
 });
-const onAuthChange=async()=>{const logged=!!user();root.hidden=false;document.body.classList.add('je-live');if(!logged){jcResumeReady=false;jcResumeUser=null;jcResumeScroll=null;jcResumeRoute=null;state.view='menu';state.selectedId=null;state.wbSheet=null;cache.recipes=PUBLIC_CATALOG.map(r=>({...r,published_data:null}));cache.drafts=[];cache.links=[];cache.products=[];state.authReady=true;state.view=state.view==='editor'?'menu':state.view;document.body.classList.remove('je-excel');render();return;}await refresh();};
-window.JCRecipeCore={onAuthChange,refreshCompactLabel:jcRefreshCompactLabel,refreshWorkbookTabs:()=>{if(state.view==='workbook')render();},onCloudChange:()=>{if(user()&&!state.loading){collectCandidates();render()}},onSheetChange:()=>{},openDashboard:()=>go('overview')};
+const onAuthChange=async()=>{const logged=!!user();root.hidden=false;document.body.classList.add('je-live');if(!logged){jcFullDataReady=false;jcFullDataError='';jcResumeReady=false;jcResumeUser=null;jcResumeScroll=null;jcResumeRoute=null;state.view='menu';state.selectedId=null;state.wbSheet=null;cache.recipes=PUBLIC_CATALOG.map(r=>({...r,published_data:null}));cache.drafts=[];cache.links=[];cache.products=[];state.authReady=true;state.view=state.view==='editor'?'menu':state.view;document.body.classList.remove('je-excel');render();return;}await refresh();};
+window.JCRecipeCore={onAuthChange,refreshCompactLabel:jcRefreshCompactLabel,refreshWorkbookTabs:()=>{if(state.view==='workbook')render();},onCloudChange:()=>{if(user()&&!state.loading&&jcFullDataReady){collectCandidates();render()}},onSheetChange:()=>{},openDashboard:()=>go('overview')};
 onAuthChange();
 let jcPreviousUser=user()?.id||null;
 setInterval(()=>{const currentId=user()?.id||null;if(currentId!==jcPreviousUser){jcPreviousUser=currentId;onAuthChange().catch(console.warn)}},2500);
