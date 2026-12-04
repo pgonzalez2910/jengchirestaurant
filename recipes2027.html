@@ -7000,6 +7000,16 @@ async function bsyncSelected(inputFiles){
 })();
 
 window.JCRecipeBridge={
+ async secureSignIn(username,password){
+  if(!String(username||'').trim()||!password)throw Error('Enter your username and password.');
+  const result=await accountRequest({action:'login',username:String(username).trim(),password});
+  if(!result.session?.access_token||!result.session.refresh_token)throw Error('The server did not return an authenticated session.');
+  const {error}=await getClient().auth.setSession(result.session);
+  if(error)throw error;
+  await afterLogin();
+  return {authorized:!!editorRole};
+ },
+ secureSignOut:()=>document.getElementById('jcLibSignOut').click(),
  getClient,
  getUser:()=>loginUser,
  getRole:()=>editorRole,
@@ -13063,7 +13073,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=195;
+const JC_COMPACT_BUILD=196;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -13824,7 +13834,30 @@ function menuPage(){
  return html;
 }
 
-function shell(){return `<div class="je-app ${state.menu?'menu-open':''}" id="jeApp"><aside class="je-sidebar je-sidebar-menu" aria-label="Jeng Chi restaurant menu"><div class="je-logo"><img class="je-big-transparent-logo" src="https://raw.githubusercontent.com/pgonzalez2910/jengchi-product-images/main/jengchilogo.jpg" alt="Jeng Chi Restaurant · Food Drink Dessert" loading="eager"></div><nav class="je-navscroll je-menu-navscroll">${menuNavigation()}</nav><div class="je-sidebottom"><div class="je-menu-bottom"><i class="fa-solid fa-book-open"></i><span>2027 Recipe Book</span><b>${cache.recipes.length}</b></div></div></aside><div class="je-main"><div class="je-topbar"><div class="je-flex"><button class="je-headbutton je-mobile-toggle" data-menu="1" aria-label="Toggle menu"><i class="fa-solid fa-bars"></i></button><div class="je-crumb"><button data-go="menu" class="je-top-home"><i class="fa-solid fa-house"></i> Jeng Chi Menu</button><span class="je-top-divider">/</span><b>${H(viewTitle())}</b></div>${owner()?'<button type="button" class="je-button secondary" data-go="costing" style="white-space:nowrap;margin-left:10px;color:#28664c"><i class="fa-solid fa-calculator"></i> Recipe Calculator</button>':''}</div><div class="je-top-right"><span class="je-top-label"><span class="je-live-dot"></span> Recipe Book 2027</span><button class="je-headbutton" title="Menu categories" data-go="menu" aria-label="Menu categories"><i class="fa-solid fa-book-open"></i></button></div></div><div class="je-body" id="jeBody">${body()}</div><footer class="je-website-copyright"><strong>© 2027 Jeng Chi Restaurant. All rights reserved.</strong><span>Confidential internal recipe library. Proprietary recipes, worksheets, sub-recipes, formulas and product codes. Unauthorized copying, disclosure, redistribution or use is prohibited.</span></footer></div></div><div class="je-toast" id="jeToast" hidden aria-live="polite"></div>`;}
+
+function jcSecureAccountDialog(){
+ const existing=document.getElementById('jcSecureAccount');if(existing){existing.focus();return;}
+ const d=document.createElement('dialog');d.id='jcSecureAccount';
+ d.setAttribute('aria-labelledby','jcSecureTitle');
+ d.innerHTML='<div class="jc-auth-brand">JENG CHI · RECIPEOS 2027</div><h2 id="jcSecureTitle">Secure sign in</h2><p>Use your existing Recipe Library account to access the complete authorized library.</p><form id="jcSecureForm"><label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="32"></label><label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label><label class="jc-auth-show"><input type="checkbox" name="show"> Show password</label><div id="jcSecureStatus" role="status" aria-live="polite"></div><div class="jc-auth-actions"><button type="button" data-close>Cancel</button><button type="submit">Sign in</button></div></form>';
+ document.body.appendChild(d);
+ const form=d.querySelector('form'),status=d.querySelector('#jcSecureStatus'),submit=form.querySelector('[type=submit]'),close=form.querySelector('[data-close]');let busy=false;
+ form.elements.show.onchange=()=>{form.elements.password.type=form.elements.show.checked?'text':'password';};
+ close.onclick=()=>{if(!busy)d.close();};
+ d.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
+ d.addEventListener('close',()=>{form.elements.password.value='';d.remove();},{once:true});
+ form.onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;submit.disabled=close.disabled=true;status.textContent='Signing in securely…';
+  try{const result=await bridge().secureSignIn(form.elements.username.value,form.elements.password.value);form.elements.password.value='';if(!result.authorized){status.textContent='Signed in, but this account has no Recipe Library access. Contact your administrator.';return;}d.close();toast('Signed in. Loading the authorized recipe library.');}
+  catch(e){status.textContent=e.message||'Unable to sign in. Please try again.';}
+  finally{busy=false;submit.disabled=close.disabled=false;}
+ };
+ d.showModal();form.elements.username.focus();
+}
+function jcAccountTop(){
+ return user()?'<button type="button" class="je-button secondary jc-auth-button" data-secure-account="signout" title="Sign out"><i class="fa-solid fa-right-from-bracket"></i><span>Sign out</span></button>':'<button type="button" class="je-button jc-auth-button" data-secure-account="signin"><i class="fa-solid fa-lock"></i><span>Sign in</span></button>';
+}
+
+function shell(){return `<div class="je-app ${state.menu?'menu-open':''}" id="jeApp"><button type="button" class="jc-mobile-shade" data-menu="1" aria-label="Close menu"></button><aside class="je-sidebar je-sidebar-menu" aria-label="Jeng Chi restaurant menu"><div class="je-logo"><img class="je-big-transparent-logo" src="https://raw.githubusercontent.com/pgonzalez2910/jengchi-product-images/main/jengchilogo.jpg" alt="Jeng Chi Restaurant · Food Drink Dessert" loading="eager"></div><nav class="je-navscroll je-menu-navscroll">${menuNavigation()}</nav><div class="je-sidebottom"><div class="je-menu-bottom"><i class="fa-solid fa-book-open"></i><span>2027 Recipe Book</span><b>${cache.recipes.length}</b></div></div></aside><div class="je-main"><div class="je-topbar"><div class="je-flex"><button class="je-headbutton je-mobile-toggle" data-menu="1" aria-label="Toggle menu"><i class="fa-solid fa-bars"></i></button><div class="je-crumb"><button data-go="menu" class="je-top-home"><i class="fa-solid fa-house"></i> Jeng Chi Menu</button><span class="je-top-divider">/</span><b>${H(viewTitle())}</b></div>${owner()?'<button type="button" class="je-button secondary" data-go="costing" style="white-space:nowrap;margin-left:10px;color:#28664c"><i class="fa-solid fa-calculator"></i> Recipe Calculator</button>':''}</div><div class="je-top-right">${jcAccountTop()}<span class="je-top-label"><span class="je-live-dot"></span> Recipe Book 2027</span><button class="je-headbutton" title="Menu categories" data-go="menu" aria-label="Menu categories"><i class="fa-solid fa-book-open"></i></button></div></div><div class="je-body" id="jeBody">${body()}</div><footer class="je-website-copyright"><strong>© 2027 Jeng Chi Restaurant. All rights reserved.</strong><span>Confidential internal recipe library. Proprietary recipes, worksheets, sub-recipes, formulas and product codes. Unauthorized copying, disclosure, redistribution or use is prohibited.</span></footer></div></div><div class="je-toast" id="jeToast" hidden aria-live="polite"></div>`;}
 
 function viewTitle(){return ({menu:'Restaurant Menu',costing:'Recipe Calculator 360',overview:'Command Center',recipes:'Recipe Library',masters:'Master Components',production:'Production Planner',products:'Ingredient Catalog',quality:'Quality Center',reports:'Reports & Export',activity:'Version History',archive:'Original Excel Archive',workbook:'Excel Recipe Book',detail:'Recipe Profile',editor:'Recipe Editor'})[state.view]||'RecipeOS';}
 function heading(kicker,title,desc,actions=''){return `<div class="je-heading"><div><p class="je-eyebrow">${H(kicker)}</p><h1 class="je-h1">${H(title)}</h1>${desc?`<p class="je-lead">${H(desc)}</p>`:''}</div>${actions?`<div class="je-toolbar">${actions}</div>`:''}</div>`;}
@@ -14279,6 +14312,7 @@ if(b.matches(jcCopyMenuSelector)&&e.detail>0){
  if(dragged||selected)return;
 }
 const ds=b.dataset;
+if(ds.secureAccount){if(ds.secureAccount==='signin'){if(!user())jcSecureAccountDialog();}else if(ds.secureAccount==='signout'&&user()&&confirm('Sign out of RecipeOS on this device?'))bridge()?.secureSignOut?.();return;}
 if(ds.costAction){if(owner()){if(ds.costAction==='pick-product')jcCostChoose(ds.costRow,ds.costCode);else jcCostAction(ds.costAction,ds.costRow);}return;}
 if(ds.recipeExport){jcExportDialog();return;}
 if(ds.menuCat&&b.closest('.je-menu-navscroll')){
@@ -14295,7 +14329,7 @@ if(ds.menu){state.menu=!state.menu;render();return;}
 if(ds.go){if(ds.go==='menu'&&['workbook','detail','production','editor'].includes(state.view)&&state.selectedId)jcReturnToRecipeMenu();else go(ds.go);return;}
 if(ds.menuCat){jcRevealMenuCategory(ds.menuCat);state.menuCategory=ds.menuCat;state.menuSearch='';state.menu=false;go('menu');return;}
 if(ds.department){state.department=ds.department;state.status='ALL';state.query='';state.page=0;go('recipes');return;}
-if(ds.open){const picked=recipeById(ds.open);if(jcMenuCategory(picked)){state.menuCategory=jcMenuCategory(picked);jcRevealMenuCategory(state.menuCategory);}state.menu=false;await selectRecipe(ds.open);return;}
+if(ds.open){if(!user()){jcSecureAccountDialog();return;}const picked=recipeById(ds.open);if(jcMenuCategory(picked)){state.menuCategory=jcMenuCategory(picked);jcRevealMenuCategory(state.menuCategory);}state.menu=false;await selectRecipe(ds.open);return;}
 if(ds.wbSheet){state.wbSheet=ds.wbSheet;render();return;}
 if(ds.wMainPick){const r=recipeById(state.selectedId),ctx=workbookContext(r);if(ctx.cakeRoll||ctx.cakeAssembly||!writable()||r?.id===JC_BOAT_ID||r?.menu_category==='Poultry'||r?.id==='9a377d09-9767-4e36-b336-632254582b95'||r?.id==='2a477b33-d39d-4900-bdc9-fdd765bfcda4'||r?.id==='cb3dc74e-d5d2-422c-9f36-37ca58fd4d0d'||secretLink(r)||!ctx.sheets.some(x=>x.id===ds.wMainPick))return;try{localStorage.setItem('jc-main-dish:'+user()?.id+':'+r.id,ds.wMainPick);state.wbSheet=ds.wMainPick;render();toast('Main dish selection saved on this browser.');}catch(e){toast('Main dish selection could not be saved.',true);}return;}
 if(ds.wbMain){state.wbSheet=null;render();return;}
@@ -14659,4 +14693,42 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
  #jcCoreApp .jc-print-chinese-name{display:none!important}
  @media print{#jcCoreApp .jc-print-chinese-name{display:inline!important;color:#111!important;font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","SimSun",sans-serif!important;font-weight:inherit;white-space:normal;line-height:1.2}}
 </style>
+
+<style id="jcMobileSecure196">
+#jcCoreApp .jc-mobile-shade{display:none}
+#jcCoreApp .jc-auth-button{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:#fff;background:#285d49;border:1px solid #285d49;border-radius:6px;padding:9px 12px;font-size:12px}
+#jcCoreApp .jc-auth-button.secondary{background:#fff;color:#285d49}
+#jcSecureAccount{width:min(440px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;border:1px solid #d5e2d9;border-radius:12px;padding:24px;background:#fff;color:#192e39;font:14px system-ui,sans-serif;box-shadow:0 20px 70px #0003}
+#jcSecureAccount::backdrop{background:#10273980}
+#jcSecureAccount h2{margin:8px 0;font-size:24px}#jcSecureAccount p{color:#52656a;line-height:1.5;margin:0 0 20px}
+#jcSecureAccount .jc-auth-brand{font-size:11px;letter-spacing:1.4px;font-weight:800;color:#285d49}
+#jcSecureAccount form{display:grid;gap:12px}#jcSecureAccount label{display:grid;gap:6px;font-weight:650}
+#jcSecureAccount input:not([type=checkbox]){box-sizing:border-box;width:100%;height:44px;padding:10px;font:16px system-ui;border:1px solid #cad7d1;border-radius:6px;background:white;color:#172e39}
+#jcSecureAccount .jc-auth-show{display:flex;align-items:center;font-weight:400}
+#jcSecureStatus{min-height:20px;color:#76531c;font-size:13px;overflow-wrap:anywhere}
+#jcSecureAccount .jc-auth-actions{display:flex;justify-content:flex-end;gap:8px}
+#jcSecureAccount button{border:1px solid #ccd8d2;border-radius:6px;padding:10px 16px;background:white;color:#285d49;font:600 14px system-ui;cursor:pointer}
+#jcSecureAccount button[type=submit]{background:#285d49;color:#fff}#jcSecureAccount button:disabled{opacity:.55;cursor:wait}
+@media screen and (max-width:900px){
+ #jcCoreApp .je-app{display:block!important;min-width:0!important;width:100%!important}
+ #jcCoreApp .je-main,#jcCoreApp .je-body{min-width:0!important;max-width:100%!important;width:100%!important}
+ #jcCoreApp .je-sidebar{position:fixed!important;top:0!important;bottom:0!important;left:0!important;width:min(290px,86vw)!important;height:100dvh!important;z-index:1001!important;transform:translateX(-105%);visibility:hidden;transition:transform .2s,visibility .2s;box-shadow:none!important}
+ #jcCoreApp .je-app.menu-open .je-sidebar{transform:none;visibility:visible}
+ #jcCoreApp .je-app.menu-open .jc-mobile-shade{display:block!important;position:fixed;inset:0;z-index:1000;border:0;background:#10273970}
+ #jcCoreApp .je-topbar{display:flex!important;flex-wrap:wrap!important;height:auto!important;min-height:56px;gap:6px;padding:9px 12px!important}
+ #jcCoreApp .je-topbar>.je-flex{flex:1 1 auto;min-width:0;flex-wrap:wrap;gap:7px}
+ #jcCoreApp .je-top-right{gap:6px;flex-wrap:wrap}
+ #jcCoreApp .je-mobile-toggle{display:inline-grid!important;place-items:center;width:40px;min-height:40px}
+ #jcCoreApp .je-top-label,#jcCoreApp .je-top-divider,#jcCoreApp .je-crumb>b{display:none!important}
+ #jcCoreApp .je-crumb{min-width:0;white-space:normal!important}
+ #jcCoreApp .je-topbar .je-button[data-go=costing]{margin-left:0!important;font-size:12px;padding:8px}
+ #jcCoreApp .je-menu-top{display:block!important}#jcCoreApp .je-menu-search{width:100%!important;max-width:100%!important;min-width:0!important}
+ #jcCoreApp .je-menu-dishgrid{grid-template-columns:minmax(0,1fr)!important}
+ #jcCoreApp .je-menu-dish{min-width:0;min-height:58px}
+ #jcCoreApp .je-wb-scroll,#jcCoreApp .jcc-scroll{max-width:100%;overflow-x:auto!important}
+ #jcCoreApp .jcc-controls,#jcCoreApp .jcc-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media screen and (max-width:480px){#jcCoreApp .jcc-controls{grid-template-columns:1fr}#jcCoreApp .je-topbar .je-headbutton:not(.je-mobile-toggle){display:none}#jcCoreApp .je-menu-page{padding:0;min-width:0}#jcCoreApp .je-menu-search input{font-size:16px}}
+</style>
+
 </body></html>
