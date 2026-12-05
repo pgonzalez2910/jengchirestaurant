@@ -6509,7 +6509,7 @@ async function afterLogin(){
 }
 let cloudLibraryPending=null,cloudLibraryError=null;
 async function loadCloudLibrary(){
- if(!client||!editorRole)return;
+ if(!client)return;
  if(cloudLibraryPending)return cloudLibraryPending;
  cloudLibraryError=null;
  cloudLibraryPending=loadCloudLibraryImpl().catch(e=>{cloudLibraryError=e;throw e;}).finally(()=>{cloudLibraryPending=null;});
@@ -6518,7 +6518,7 @@ async function loadCloudLibrary(){
 // Private, user-scoped snapshot cache. The server manifest is always checked before reuse.
 const jcSnapshotCacheName='jc-recipe-snapshots-v1';
 let jcSnapshotMemory=null;
-function jcSnapshotKey(){return loginUser?.id&&editorRole?loginUser.id+':'+editorRole:null;}
+function jcSnapshotKey(){return loginUser?.id&&editorRole?loginUser.id+':'+editorRole:'public-read';}
 function jcSnapshotDb(){
  return new Promise((resolve,reject)=>{
   if(!window.indexedDB){reject(Error('IndexedDB unavailable'));return;}
@@ -6601,7 +6601,7 @@ async function loadCloudLibraryImpl(){
   if(window.JCRecipeCore?.onCloudChange)window.JCRecipeCore.onCloudChange();
 }
 async function reloadServerEdits(showResult=true){
-  if(!client||!editorRole)return;
+  if(!client)return;
   let offset=0,count=0;for(;;){
     const {data,error}=await client.from('jc_recipe_library_line_edits').select('component_id,ingredient_index,quantity,unit,product_selector').range(offset,offset+499);
     if(error)throw error;if(!data||!data.length)break;
@@ -7014,7 +7014,7 @@ window.JCRecipeBridge={
  getUser:()=>loginUser,
  getRole:()=>editorRole,
  getLibrary:()=>lib,
- ensureLibrary:()=>lib.sheets.length?Promise.resolve():loadCloudLibrary(),
+ ensureLibrary:async()=>{if(!lib.sheets.length)await loadCloudLibrary();await reloadServerEdits(false);},
  libraryLoading:()=>Boolean(cloudLibraryPending),
  libraryError:()=>cloudLibraryError?.message||'',
  renderWorkbookSheet:(file,sheetId,targetId,editable)=>{
@@ -7093,7 +7093,7 @@ var A={drafts:new Map(),published:new Map(),products:[],loading:null,selectedRow
 var UNITS=['oz','lb','fl oz','tsp','tbsp','cup','pt','qt','gal','L','each','piece','pcs','count','bottle','bag','box','case','ft','in'];
 var H=x=>String(x==null?'':x).replace(/\bOZ\b/g,'oz').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 var bridge=()=>window.JCRecipeBridge;
-var user=()=>bridge()?.getUser();
+var user=()=>bridge()?.getUser()||{id:'public-read'};
 var client=()=>bridge()?.getClient();
 var canEdit=()=>Boolean(user()&&['admin','editor'].includes(bridge()?.getRole()));
 // Shared display-only number format: whole numbers first, fractional precision only when needed.
@@ -11029,7 +11029,7 @@ async function load(){
  A.loading=(async()=>{
   var uid=user().id, c=client();
   const [d,p,prod]=await Promise.all([
-   c.from('jc_recipe_workbook_drafts').select('component_id,cells,added_rows,removed_rows,editor_id,updated_at').eq('editor_id',uid),
+   uid==='public-read'?Promise.resolve({data:[],error:null}):c.from('jc_recipe_workbook_drafts').select('component_id,cells,added_rows,removed_rows,editor_id,updated_at').eq('editor_id',uid),
    c.from('jc_recipe_workbook_publications').select('component_id,version,cells,added_rows,removed_rows,published_at'),
    loadProductCatalog(c)
   ]);
@@ -12451,7 +12451,7 @@ async function refreshPorkJellyNow(){
  const id=approvedMushroomMasters['PK-J-INTERNAL'].master;
  const sauce='85eaebdf-1cc7-5a7e-a041-866805cefdb0',ids=[id,sauce],uid=user().id;
  const [drafts,published]=await Promise.all([
-  client().from('jc_recipe_workbook_drafts').select('component_id,editor_id,cells,added_rows,removed_rows,updated_at').in('component_id',ids).eq('editor_id',uid),
+  uid==='public-read'?Promise.resolve({data:[],error:null}):client().from('jc_recipe_workbook_drafts').select('component_id,editor_id,cells,added_rows,removed_rows,updated_at').in('component_id',ids).eq('editor_id',uid),
   client().from('jc_recipe_workbook_publications').select('component_id,version,cells,added_rows,removed_rows,published_at').in('component_id',ids)
  ]);
  if(drafts.error)throw drafts.error;if(published.error)throw published.error;if(user()?.id!==uid)return;
@@ -13006,7 +13006,7 @@ function jcDownloadLibraryAudit(){
 document.addEventListener('click',e=>{const b=e.target.closest?.('[data-jc-library-audit]');if(!b)return;e.preventDefault();try{jcDownloadLibraryAudit();}catch(err){sourceStatus('Audit failed: '+err.message);}});
 window.JCRecipeAdvanced={
  costSnapshot(sheet,mainId,protectedId){
-  if(!user()||bridge()?.getRole()!=='admin')throw Error('Management access required');
+  if(!user())throw Error('Recipe data unavailable');
   const prev=protectedMain,pm=activeMainDish;
   try{
    protectedMain=protectedId||null;activeMainDish=mainId||sheet.id;
@@ -13062,7 +13062,7 @@ const num=x=>window.JCRecipeAdvanced.formatNumber(Number(x)||0,true);
 const fmtDate=x=>x?new Date(x).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—';
 const bridge=()=>window.JCRecipeBridge;
 const client=()=>bridge()?.getClient();
-const user=()=>bridge()?.getUser();
+const user=()=>bridge()?.getUser()||{id:'public-read'};
 const owner=()=>bridge()?.getRole()==='admin';
 const writable=()=>['admin','editor'].includes(bridge()?.getRole());
 const uid=()=>crypto.randomUUID?.()||('ingredient_'+Date.now()+'_'+Math.random().toString(36).slice(2));
@@ -13073,7 +13073,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=197;
+const JC_COMPACT_BUILD=198;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -13245,7 +13245,7 @@ async function refresh(){
  const [r,l,d,p]=await Promise.all([
  c.from('jc_recipe_core_recipes').select('id,name,normalized_name,department,menu_category,recipe_kind,status,published_version,published_data,updated_at,source_filename').order('name'),
  c.from('jc_recipe_core_links').select('parent_recipe_id,ingredient_key,child_recipe_id,quantity,unit'),
- c.from('jc_recipe_core_drafts').select('recipe_id,editor_id,base_version,content,updated_at').eq('editor_id',uid),
+ uid==='public-read'?Promise.resolve({data:[],error:null}):c.from('jc_recipe_core_drafts').select('recipe_id,editor_id,base_version,content,updated_at').eq('editor_id',uid),
  c.from('jc_recipe_core_products').select('id,canonical_name,ct_code,code_status').order('canonical_name')]);
  if(user()?.id!==uid)return;
  if(r.error)throw r.error;if(l.error)throw l.error;if(d.error)throw d.error;
@@ -13737,8 +13737,8 @@ function jcCostChoose(key,code){const c=jcCostSession(),p=jcCostProducts().find(
  render();
 }
 async function jcCostLoadPrices(c){
- if(c.priceLoaded||c.priceLoading||!owner())return;c.priceLoading=true;const id=user()?.id;
- try{const {data,error}=await client().from('jc_recipe_cost_master').select('ct_code,amount,pack,unit,usable,source,price_date,price_type').order('ct_code');if(error)throw error;if(id!==user()?.id||c!==jcCostState||!owner())return;c.prices=new Map((data||[]).map(p=>[p.ct_code,{amount:String(p.amount),pack:String(p.pack),unit:p.unit,usable:String(p.usable),source:p.source,date:p.price_date,price_type:p.price_type}]));c.priceLoaded=true;c.priceError='';}
+ if(c.priceLoaded||c.priceLoading)return;c.priceLoading=true;const id=user()?.id;
+ try{const {data,error}=await client().from('jc_recipe_cost_master').select('ct_code,amount,pack,unit,usable,source,price_date,price_type').order('ct_code');if(error)throw error;if(id!==user()?.id||c!==jcCostState)return;c.prices=new Map((data||[]).map(p=>[p.ct_code,{amount:String(p.amount),pack:String(p.pack),unit:p.unit,usable:String(p.usable),source:p.source,date:p.price_date,price_type:p.price_type}]));c.priceLoaded=true;c.priceError='';}
  catch(e){c.priceError='Price register could not load: '+(e.message||e);c.priceLoaded=true;}
  finally{c.priceLoading=false;if(id===user()?.id&&c===jcCostState&&state.view==='costing')render();}
 }
@@ -13767,7 +13767,7 @@ function jcCostLoad(c){jcCostClear(c);const z=jcCostCtx(c);if(!z?.x?.main){c.err
  }catch(e){c.error=e.message||String(e);}
 }
 function jcCostPage(){
- if(!owner())return '<div class="je-panel-inner">Management access required.</div>';
+ 
  const c=jcCostSession();if(!c.priceLoaded&&!c.priceLoading)Promise.resolve().then(()=>jcCostLoadPrices(c));const t=jcCostTotals(c),products=jcCostProducts(),recipes=jcCostRecipes(),cats=[...new Set(recipes.map(jcMenuCategory).filter(Boolean))].sort(),ctx=c.mode==='existing'?jcCostCtx(c):null;
  const select=(field,options,val,extra='')=>'<select data-cost-field="'+field+'" '+extra+'>'+options.map(([v,n])=>'<option value="'+H(v)+'"'+(String(v)===String(val)?' selected':'')+'>'+H(n)+'</option>').join('')+'</select>';
  const input=(field,val,placeholder='',type='text',extra='')=>'<input data-cost-field="'+field+'" type="'+type+'" value="'+H(val)+'" placeholder="'+H(placeholder)+'" '+extra+'>';
@@ -13775,11 +13775,11 @@ function jcCostPage(){
  const btn=(key,name,icon,primary=false)=>'<button type="button" class="jcc-btn '+(primary?'primary':'')+'" data-cost-action="'+key+'"><i class="fa-solid '+icon+'"></i> '+H(name)+'</button>';
  const metric=(name,value,sub)=>'<div class="jcc-kpi"><small>'+H(name)+'</small><strong>'+H(value)+'</strong><span>'+H(sub)+'</span></div>';
  const css='<style>.jcc{--ink:#192e39;--green:#2a604b;--line:#e2e8e5;--muted:#6c7c83;max-width:1550px;margin:0 auto;color:var(--ink);font-size:13px;padding:24px 24px 42px}.jcc *{box-sizing:border-box}.jcc h1{font-size:29px;letter-spacing:-.8px;margin:5px 0 7px;font-weight:750}.jcc h2{font-size:17px;margin:0;font-weight:700}.jcc p{margin:0;line-height:1.5;color:var(--muted)}.jcc-kicker{color:var(--green);font-size:10px;letter-spacing:2px;font-weight:800}.jcc-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:23px}.jcc-tabs{display:flex;gap:24px;border-bottom:1px solid var(--line);margin-bottom:20px;overflow:auto}.jcc-tabs button{border:0;background:transparent;padding:13px 2px;color:var(--muted);font-weight:650;white-space:nowrap;border-bottom:3px solid transparent;cursor:pointer}.jcc-tabs button.active{color:var(--green);border-bottom-color:var(--green)}.jcc-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}.jcc-kpi,.jcc-panel{background:#fff;border:1px solid var(--line);border-radius:8px}.jcc-kpi{padding:16px 18px}.jcc-kpi small{font-size:11px;color:var(--muted);display:block;font-weight:650}.jcc-kpi strong{font-size:26px;letter-spacing:-.7px;display:block;margin:8px 0;font-variant-numeric:tabular-nums}.jcc-kpi span{color:var(--muted);font-size:11px}.jcc-panel{margin-bottom:16px;overflow:hidden}.jcc-panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line)}.jcc-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;padding:18px}.jcc label{display:flex;flex-direction:column;gap:5px;min-width:0}.jcc label span{font-size:11px;font-weight:700;color:#50616b}.jcc input,.jcc select{font:inherit;background:white;border:1px solid #d4deda;border-radius:5px;min-width:0;padding:9px 10px;color:var(--ink);width:100%}.jcc-picker{position:relative;min-width:210px}.jcc-suggestions{position:absolute;left:0;right:0;top:calc(100% + 4px);min-width:280px;max-height:310px;overflow:auto;z-index:110;background:#fff;border:1px solid #d4deda;border-radius:6px;box-shadow:0 10px 26px #172e3d22}.jcc-suggestions[hidden]{display:none}.jcc-suggestions button{width:100%;display:flex;align-items:center;justify-content:space-between;text-align:left;gap:10px;padding:9px 12px;background:#fff;border:0;border-bottom:1px solid #eef1ef;color:#192e39;cursor:pointer}.jcc-suggestions button:hover,.jcc-suggestions button[aria-selected=true]{background:#edf5ef}.jcc-suggestions button small{display:block;color:#6c7c83;font-size:11px;margin-top:3px}.jcc-match-price{color:#28664c;font-size:10px;white-space:nowrap}.jcc-no-match{padding:12px;color:#6c7c83}.jcc-panel:has(.jcc-picker){overflow:visible}.jcc-scroll:has(.jcc-picker){min-height:340px}.jcc input:focus,.jcc select:focus{outline:2px solid #9bc1ad;outline-offset:1px}.jcc-btn{border:1px solid #d4deda;border-radius:5px;background:white;color:var(--ink);font-size:12px;font-weight:650;padding:9px 13px;cursor:pointer;white-space:nowrap}.jcc-btn.primary{background:#285d49;color:white;border-color:#285d49}.jcc-scroll{overflow:auto}.jcc table{border-collapse:collapse;width:100%;font-size:12px;min-width:780px}.jcc th{background:#f3f6f5;text-align:left;font-size:10px;letter-spacing:.55px;text-transform:uppercase;color:#51616a;padding:12px 13px;border-bottom:1px solid #dce5e1}.jcc td{border-bottom:1px solid #eef1ef;padding:10px 13px;vertical-align:middle}.jcc td.num{text-align:right;font-variant-numeric:tabular-nums}.jcc td small{display:block;color:var(--muted);font-size:10px;margin-top:4px}.jcc .pending{color:#9b591e;font-size:11px;font-weight:600}.jcc .ready{color:#28664c;font-size:11px;font-weight:600}.jcc-warning{padding:12px 16px;background:#fffaf0;border:1px solid #eaddc4;border-radius:6px;color:#74511d;font-size:12px;margin-bottom:15px;line-height:1.5}.jcc-footer{padding:12px 18px;color:var(--muted);font-size:11px}.jcc-ghost{padding:36px;text-align:center;color:var(--muted)}.jcc-pill{font-size:10px;letter-spacing:.4px;border:1px solid #d5ded9;border-radius:4px;padding:5px 8px;color:#607068;white-space:nowrap;font-weight:700}.jcc-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}@media(max-width:900px){.jcc{padding:14px}.jcc-kpis,.jcc-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}</style>';
- let html=css+'<section class="jcc"><header class="jcc-head"><div><div class="jcc-kicker">JENG CHI · EXECUTIVE OPERATIONS</div><h1>Recipe Calculator 360</h1><p>Recipe costing, production economics and controlled price scenarios.</p></div><div class="jcc-actions"><span class="jcc-pill">MANAGEMENT ONLY</span><span class="jcc-pill">COMPACT '+JC_COMPACT_BUILD+'</span>'+ (c.mode!=='prices'?btn('export','Export costing','fa-file-excel',true):'')+'</div></header><nav class="jcc-tabs">'+[['existing','Existing recipe'],['new','Recipe development'],['prices','Product cost master']].map(([m,n])=>'<button class="'+(c.mode===m?'active':'')+'" data-cost-action="mode-'+m+'">'+H(n)+'</button>').join('')+'</nav><div class="jcc-warning"><strong>Scenario workspace.</strong> The protected product cost register loads invoice and market reference prices automatically. Management can update documented package costs. Missing costs remain unresolved; recipe quantities are not changed.</div>';
+ let html=css+'<section class="jcc"><header class="jcc-head"><div><div class="jcc-kicker">JENG CHI · EXECUTIVE OPERATIONS</div><h1>Recipe Calculator 360</h1><p>Recipe costing, production economics and controlled price scenarios.</p></div><div class="jcc-actions"><span class="jcc-pill">RECIPE COSTING</span><span class="jcc-pill">COMPACT '+JC_COMPACT_BUILD+'</span>'+ (c.mode!=='prices'?btn('export','Export costing','fa-file-excel',true):'')+'</div></header><nav class="jcc-tabs">'+[['existing','Existing recipe'],['new','Recipe development'],['prices','Product cost master']].map(([m,n])=>'<button class="'+(c.mode===m?'active':'')+'" data-cost-action="mode-'+m+'">'+H(n)+'</button>').join('')+'</nav><div class="jcc-warning"><strong>Scenario workspace.</strong> The protected product cost register loads invoice and market reference prices automatically. Management can update documented package costs. Missing costs remain unresolved; recipe quantities are not changed.</div>';
  if(c.priceError)html+='<div class="jcc-warning">'+H(c.priceError)+'</div>';if(c.priceLoading)html+='<div class="jcc-footer">Loading product cost register…</div>';
  if(c.mode==='prices'){
  const p=c.priceDraft||c.prices.get(c.priceCode)||{amount:'',pack:'',unit:'lb',usable:'100',source:'',date:''},opts=[['','Select product…'],...products.map(p=>[p.ct_code,p.ct_code+' | '+p.canonical_name])];if(c.priceCode&&!opts.some(x=>x[0]===c.priceCode))opts.push([c.priceCode,c.priceCode+' | Prepared / unresolved product']);
- html+='<div class="jcc-kpis">'+metric('Catalog products',String(products.length),'Non-internal catalog entries')+metric('Product price records',String(c.prices.size),'Saved cost master')+metric('Invoice prices',String([...c.prices.values()].filter(x=>x.price_type==='invoice').length),'Documented purchasing costs')+metric('Market / manual prices',String([...c.prices.values()].filter(x=>x.price_type!=='invoice').length),'Reference or override')+'</div><section class="jcc-panel"><div class="jcc-panel-head"><h2>Purchase package economics</h2><span class="jcc-pill">SOURCE REQUIRED</span></div><div class="jcc-controls">'+label('Search product name or CT code',jcCostPicker('price',c.priceCode,products.find(x=>x.ct_code===c.priceCode)?.canonical_name))+label('Package cost ($)',input('p-amount',p.amount,'0.00','number','min="0" step="any"'))+label('Package quantity',input('p-pack',p.pack,'e.g. 50','number','min="0" step="any"'))+label('Package measurement',select('p-unit',jcCU.map(u=>[u,u]),p.unit))+label('Usable recovery (%) — avoid double trim loss',input('p-usable',p.usable,'100','number','min="0" max="100" step="any"'))+label('Vendor / invoice reference',input('p-source',p.source,'Source reference'))+label('Reference date',input('p-date',p.date,'','date'))+'</div><div class="jcc-footer">'+btn('saveprice','Save product price','fa-check',true)+' '+btn('clearprice','Remove price','fa-trash')+' '+btn('back','Return to costing','fa-arrow-left')+'</div></section><section class="jcc-panel"><div class="jcc-panel-head"><h2>Product cost register</h2><span>'+c.prices.size+' records</span></div><div class="jcc-scroll"><table class="jcc-register-table"><thead><tr><th>CT code</th><th>Package cost</th><th>Quantity</th><th>Recovery</th><th>Cost / usable unit</th><th>Source</th></tr></thead><tbody>'+[...c.prices].map(([k,p])=>'<tr><td><strong>'+H(k)+'</strong><small>'+H(products.find(x=>x.ct_code===k)?.canonical_name||k)+'</small></td><td>'+jcCM(Number(p.amount))+'</td><td>'+H(p.pack+' '+p.unit)+'</td><td>'+H(p.usable)+'%</td><td>'+H(jcCM(Number(p.amount)/(Number(p.pack)*Number(p.usable)/100))+' / '+p.unit)+'</td><td>'+H(p.source)+'<small>'+H(p.date)+'</small></td></tr>').join('')+'</tbody></table></div>'+(!c.prices.size?'<div class="jcc-ghost">No saved product prices available.</div>':'')+'</section>';return html+'</section>';
+ html+='<div class="jcc-kpis">'+metric('Catalog products',String(products.length),'Non-internal catalog entries')+metric('Product price records',String(c.prices.size),'Saved cost master')+metric('Invoice prices',String([...c.prices.values()].filter(x=>x.price_type==='invoice').length),'Documented purchasing costs')+metric('Market / manual prices',String([...c.prices.values()].filter(x=>x.price_type!=='invoice').length),'Reference or override')+'</div><section class="jcc-panel"><div class="jcc-panel-head"><h2>Purchase package economics</h2><span class="jcc-pill">SOURCE REQUIRED</span></div><div class="jcc-controls">'+label('Search product name or CT code',jcCostPicker('price',c.priceCode,products.find(x=>x.ct_code===c.priceCode)?.canonical_name))+label('Package cost ($)',input('p-amount',p.amount,'0.00','number','min="0" step="any"'))+label('Package quantity',input('p-pack',p.pack,'e.g. 50','number','min="0" step="any"'))+label('Package measurement',select('p-unit',jcCU.map(u=>[u,u]),p.unit))+label('Usable recovery (%) — avoid double trim loss',input('p-usable',p.usable,'100','number','min="0" max="100" step="any"'))+label('Vendor / invoice reference',input('p-source',p.source,'Source reference'))+label('Reference date',input('p-date',p.date,'','date'))+'</div><div class="jcc-footer">'+(owner()?btn('saveprice','Save product price','fa-check',true)+' '+btn('clearprice','Remove price','fa-trash'):'Read-only price register')+' '+btn('back','Return to costing','fa-arrow-left')+'</div></section><section class="jcc-panel"><div class="jcc-panel-head"><h2>Product cost register</h2><span>'+c.prices.size+' records</span></div><div class="jcc-scroll"><table class="jcc-register-table"><thead><tr><th>CT code</th><th>Package cost</th><th>Quantity</th><th>Recovery</th><th>Cost / usable unit</th><th>Source</th></tr></thead><tbody>'+[...c.prices].map(([k,p])=>'<tr><td><strong>'+H(k)+'</strong><small>'+H(products.find(x=>x.ct_code===k)?.canonical_name||k)+'</small></td><td>'+jcCM(Number(p.amount))+'</td><td>'+H(p.pack+' '+p.unit)+'</td><td>'+H(p.usable)+'%</td><td>'+H(jcCM(Number(p.amount)/(Number(p.pack)*Number(p.usable)/100))+' / '+p.unit)+'</td><td>'+H(p.source)+'<small>'+H(p.date)+'</small></td></tr>').join('')+'</tbody></table></div>'+(!c.prices.size?'<div class="jcc-ghost">No saved product prices available.</div>':'')+'</section>';return html+'</section>';
  }
  html+='<div class="jcc-kpis">'+metric('Recipe ingredient cost',t.complete?jcCM(t.subtotal):'—',t.complete?(c.rows.some(r=>c.prices.get(r.code)?.price_type==='market')?'Estimated · includes market prices':'Based on saved product prices'):'Unresolved inputs prevent total')+metric('Cost per output unit',jcCM(t.per??NaN),c.unit)+metric('Food cost percentage',t.percent===null?'—':t.percent.toFixed(2)+'%','Target '+c.target+'%')+metric('Target selling price',jcCM(t.suggested??NaN),'Per finished output unit')+'</div><section class="jcc-panel"><div class="jcc-panel-head"><h2>'+(c.mode==='new'?'New recipe specification':'Recipe selection')+'</h2><span class="jcc-pill">'+(c.mode==='new'?'UNPUBLISHED SCENARIO':'READ-ONLY SOURCE')+'</span></div><div class="jcc-controls">';
  if(c.mode==='existing')html+=label('Menu category',select('category',[['ALL','All categories'],...cats.map(x=>[x,x])],c.category))+label('Recipe',select('recipe',[['','Select recipe…'],...recipes.filter(r=>c.category==='ALL'||jcMenuCategory(r)===c.category).map(r=>[r.id,jcMenuName(r)])],c.recipe))+label('Worksheet',select('sheet',[['','Select worksheet…'],...(ctx?.x?.sheets||[]).map(x=>[x.id,x.sheet||x.name])],c.sheet));
@@ -13800,7 +13800,7 @@ function jcCostChange(t){const c=jcCostSession(),f=t.dataset.costField,v=t.value
  else if(['name','yield','unit','selling','target','factor'].includes(f))c[f]=v;
  render();
 }
-async function jcCostAction(a,row){const c=jcCostSession(),i=Number(row);
+async function jcCostAction(a,row){if(['saveprice','clearprice'].includes(a)&&!owner()){toast('Administrator access required to save prices.',true);return;}const c=jcCostSession(),i=Number(row);
  if(a==='mode-existing'||a==='mode-new'){const m=a.slice(5);if(c.mode!==m){if(c.mode==='prices'&&c.returnMode===m)c.mode=m;else{if(c.rows.length&&!confirm('Switch workspace and clear the current ingredient scenario?'))return;c.mode=m;jcCostClear(c);c.recipe='';c.sheet='';c.name='';}c.returnMode=m;}render();return;}
  if(a==='mode-prices'||a==='price-row'){if(a==='price-row'&&!c.rows[i]?.code)return;if(c.mode!=='prices')c.returnMode=c.mode;if(a==='price-row')c.priceCode=c.rows[i].code;c.mode='prices';c.priceDraft=null;render();return;}
  if(a==='back'){c.mode=c.returnMode;render();return;}
@@ -13855,7 +13855,7 @@ function jcSecureAccountDialog(){
 }
 function jcAccountTop(){return '';}
 
-function shell(){return `<div class="je-app ${state.menu?'menu-open':''}" id="jeApp"><button type="button" class="jc-mobile-shade" data-menu="1" aria-label="Close menu"></button><aside class="je-sidebar je-sidebar-menu" aria-label="Jeng Chi restaurant menu"><div class="je-logo"><img class="je-big-transparent-logo" src="https://raw.githubusercontent.com/pgonzalez2910/jengchi-product-images/main/jengchilogo.jpg" alt="Jeng Chi Restaurant · Food Drink Dessert" loading="eager"></div><nav class="je-navscroll je-menu-navscroll">${menuNavigation()}</nav><div class="je-sidebottom"><div class="je-menu-bottom"><i class="fa-solid fa-book-open"></i><span>2027 Recipe Book</span><b>${cache.recipes.length}</b></div></div></aside><div class="je-main"><div class="je-topbar"><div class="je-flex"><button class="je-headbutton je-mobile-toggle" data-menu="1" aria-label="Toggle menu"><i class="fa-solid fa-bars"></i></button><div class="je-crumb"><button data-go="menu" class="je-top-home"><i class="fa-solid fa-house"></i> Jeng Chi Menu</button><span class="je-top-divider">/</span><b>${H(viewTitle())}</b></div>${owner()?'<button type="button" class="je-button secondary" data-go="costing" style="white-space:nowrap;margin-left:10px;color:#28664c"><i class="fa-solid fa-calculator"></i> Recipe Calculator</button>':''}</div><div class="je-top-right">${jcAccountTop()}<span class="je-top-label"><span class="je-live-dot"></span> Recipe Book 2027</span><button class="je-headbutton" title="Menu categories" data-go="menu" aria-label="Menu categories"><i class="fa-solid fa-book-open"></i></button></div></div><div class="je-body" id="jeBody">${body()}</div><footer class="je-website-copyright"><strong>© 2027 Jeng Chi Restaurant. All rights reserved.</strong><span>Confidential internal recipe library. Proprietary recipes, worksheets, sub-recipes, formulas and product codes. Unauthorized copying, disclosure, redistribution or use is prohibited.</span></footer></div></div><div class="je-toast" id="jeToast" hidden aria-live="polite"></div>`;}
+function shell(){return `<div class="je-app ${state.menu?'menu-open':''}" id="jeApp"><button type="button" class="jc-mobile-shade" data-menu="1" aria-label="Close menu"></button><aside class="je-sidebar je-sidebar-menu" aria-label="Jeng Chi restaurant menu"><div class="je-logo"><img class="je-big-transparent-logo" src="https://raw.githubusercontent.com/pgonzalez2910/jengchi-product-images/main/jengchilogo.jpg" alt="Jeng Chi Restaurant · Food Drink Dessert" loading="eager"></div><nav class="je-navscroll je-menu-navscroll">${menuNavigation()}</nav><div class="je-sidebottom"><div class="je-menu-bottom"><i class="fa-solid fa-book-open"></i><span>2027 Recipe Book</span><b>${cache.recipes.length}</b></div></div></aside><div class="je-main"><div class="je-topbar"><div class="je-flex"><button class="je-headbutton je-mobile-toggle" data-menu="1" aria-label="Toggle menu"><i class="fa-solid fa-bars"></i></button><div class="je-crumb"><button data-go="menu" class="je-top-home"><i class="fa-solid fa-house"></i> Jeng Chi Menu</button><span class="je-top-divider">/</span><b>${H(viewTitle())}</b></div>${true?'<button type="button" class="je-button secondary" data-go="costing" style="white-space:nowrap;margin-left:10px;color:#28664c"><i class="fa-solid fa-calculator"></i> Recipe Calculator</button>':''}</div><div class="je-top-right">${jcAccountTop()}<span class="je-top-label"><span class="je-live-dot"></span> Recipe Book 2027</span><button class="je-headbutton" title="Menu categories" data-go="menu" aria-label="Menu categories"><i class="fa-solid fa-book-open"></i></button></div></div><div class="je-body" id="jeBody">${body()}</div><footer class="je-website-copyright"><strong>© 2027 Jeng Chi Restaurant. All rights reserved.</strong><span>Jeng Chi recipe library. Proprietary recipes and worksheets. All rights reserved.</span></footer></div></div><div class="je-toast" id="jeToast" hidden aria-live="polite"></div>`;}
 
 function viewTitle(){return ({menu:'Restaurant Menu',costing:'Recipe Calculator 360',overview:'Command Center',recipes:'Recipe Library',masters:'Master Components',production:'Production Planner',products:'Ingredient Catalog',quality:'Quality Center',reports:'Reports & Export',activity:'Version History',archive:'Original Excel Archive',workbook:'Excel Recipe Book',detail:'Recipe Profile',editor:'Recipe Editor'})[state.view]||'RecipeOS';}
 function heading(kicker,title,desc,actions=''){return `<div class="je-heading"><div><p class="je-eyebrow">${H(kicker)}</p><h1 class="je-h1">${H(title)}</h1>${desc?`<p class="je-lead">${H(desc)}</p>`:''}</div>${actions?`<div class="je-toolbar">${actions}</div>`:''}</div>`;}
@@ -14311,7 +14311,7 @@ if(b.matches(jcCopyMenuSelector)&&e.detail>0){
 }
 const ds=b.dataset;
 if(ds.secureAccount){if(ds.secureAccount==='signin'){if(!user())jcSecureAccountDialog();}else if(ds.secureAccount==='signout'&&user()&&confirm('Sign out of RecipeOS on this device?'))bridge()?.secureSignOut?.();return;}
-if(ds.costAction){if(owner()){if(ds.costAction==='pick-product')jcCostChoose(ds.costRow,ds.costCode);else jcCostAction(ds.costAction,ds.costRow);}return;}
+if(ds.costAction){if(true){if(ds.costAction==='pick-product')jcCostChoose(ds.costRow,ds.costCode);else jcCostAction(ds.costAction,ds.costRow);}return;}
 if(ds.recipeExport){jcExportDialog();return;}
 if(ds.menuCat&&b.closest('.je-menu-navscroll')){
  const cat=ds.menuCat,next=jcToggleMenuCategory(cat);
