@@ -13098,7 +13098,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=213;
+const JC_COMPACT_BUILD=214;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -13829,6 +13829,41 @@ function jcCostLoad(c){jcCostClear(c);const z=jcCostCtx(c);if(!z?.x?.main){c.err
  c.rows=d.rows.map(row=>jcCostResolveCatalogRow(row,jcCostProducts()));c.warnings=d.warnings||[];const resolvedYield=jcCostYield(active,d);if(resolvedYield?.q>0){c.yield=String(resolvedYield.q);c.unit=resolvedYield.unit||'each';c.yieldNote=resolvedYield.note||'';}else{const m=String(d.rawYield||'').match(/^\s*(\d+(?:\.\d+)?)\s+([a-z][a-z ]*)\s*$/i);if(m){c.yield=m[1];c.unit=m[2];}else if(/^\s*1(?:\.0+)?\s*$/.test(String(d.rawYield||''))&&active.id===x.main.id&&/^(Beef|Lamb|Poultry|Pork|Seafood|TOFU|VEGETABLES|Stir Fried Rice|Stir Fried Noodles|Noodle Dishes|Cold Appetizers|Hot Appetizers|Chef's Special)$/i.test(r.menu_category||'')){c.yield='1';c.unit='portions';}else c.warnings.push('Enter the finished output quantity before calculating cost per unit.');}if(active.id===x.main.id&&jcToastKey(r.name)==='beef with broccoli'&&Number(c.yield)===1)c.unit='portions';jcToastApply(c,z);const batch=jcCostBatchCandidate(z,active);if(batch)jcCostReadBatch(c,z,batch,true);
  }catch(e){c.error=e.message||String(e);}
 }
+// Performance and data quality are independent: green economics do not certify source data.
+function jcCostPerformance(percent){
+ if(percent===null||!Number.isFinite(percent)||percent<0)return {level:'neutral',label:'Not rated',note:'Complete cost and matching selling price required'};
+ if(percent<=25+1e-9)return {level:'green',label:'Excellent',note:'At or below 25% food cost'};
+ if(percent<=30+1e-9)return {level:'green',label:'On target',note:'Within 30% food cost'};
+ if(percent<=35+1e-9)return {level:'amber',label:'Review',note:'Above 30% food cost'};
+ return {level:'red',label:'Action needed',note:'Above 35% food cost'};
+}
+function jcCostQuality(c,t,now=Date.now()){
+ const flags=[],seen=new Set(),add=(level,name,reason)=>{const k=level+'|'+name+'|'+reason;if(!seen.has(k)){seen.add(k);flags.push({level,name,reason});}};
+ if(c.priceError)add('red','Product cost register','Prices failed to load');
+ if(c.priceLoaded===false&&!c.priceError)return {level:'neutral',label:'Loading prices',flags:[]};
+ if(!t.totalComplete)add('red','Recipe cost','Incomplete ingredients or dependency data');
+ if(t.output===null)add('red','Yield','Finished output quantity is missing');
+ if(c.error)add('red','Recipe source',c.error);
+ for(const [i,r] of c.rows.entries()){
+  const v=t.rows[i],p=c.prices.get(r.code),n=r.name||r.code||'Unmapped ingredient';
+  if(v?.v===null)add('red',n,v.status);
+  if(r.code==='P2923')add('red',n,'Confirm product mapping: Jeng Chi uses P1242 broccoli crowns, not purchased florets.');
+  if(r.code==='P1242')add('amber',n,'Verify purchased versus trimmed weight; actual trim recovery has not been measured.');
+  if(p&&Number(r.qty)>0){
+   if(/PACKAGE REVIEW|confirm vendor case configuration/i.test(p.source||''))add('red',n,'Purchase package specification is disputed; review source before relying on cost.');
+   if(p.price_type==='market')add('amber',n,'Market reference, not an actual Jeng Chi purchase price.');
+   else if(p.price_type==='manual')add('amber',n,'Purchase order, catalog or manual reference; verify against recent supplier invoice.');
+   const date=Date.parse(p.date||p.price_date||'');if(!Number.isFinite(date))add('amber',n,'Purchase price date unavailable.');
+   else if(now-date>90*86400000)add('amber',n,'Price record more than 90 days old; verify against recent purchasing records.');
+   else if(date>now+86400000)add('amber',n,'Price record is future-dated; verify source date.');
+  }
+  if(v?.estimated)add('amber',n,'Weight/volume conversion uses a reference estimate.');
+ }
+ for(const w of c.warnings||[])add(/uses a target|uses the current production volume basis|estimated/i.test(w)?'amber':'red','Recipe dependency',w);
+ if(t.estimated&&!flags.length)add('amber','Cost basis','Reference price or estimated production basis.');
+ const level=flags.some(f=>f.level==='red')?'red':flags.length?'amber':'green';
+ return {level,label:level==='red'?'Cost review required':level==='amber'?'Estimated / verify sources':'No flagged costing issues',flags};
+}
 function jcExistingMobileCost(c,t,ctx,recipes,cats,ui){
  const {select,input,label,btn}=ui,M=v=>v==null?'Not available':jcCM(v),Q=v=>v==null?'—':jcCF(v),P=v=>v==null?'—':v.toFixed(2)+'%';
  const line=(name,value)=>'<div class="jc212-line"><span>'+H(name)+'</span><b>'+H(value)+'</b></div>';
@@ -13840,17 +13875,22 @@ function jcExistingMobileCost(c,t,ctx,recipes,cats,ui){
  const selected=ctx.x.sheets.find(x=>x.id===c.sheet)||ctx.x.main,b=c.batch,bs=jcCostBatchStats(c),bt=bs?.t,unit=String(c.unit||'output unit'),sale=jcToastIsSaleSheet(ctx,selected),price=jcCN(c.selling),priced=c.priceLoaded&&!c.priceError,food=priced&&t.complete?t.per:null,salePrice=sale||c.sellingEdited?price:null,fp=jcFoodMetrics(salePrice,food),est=t.estimated;
  const basisName=sale?'per '+(jcToastUnit(unit)==='portion'?'order':unit):'per '+unit;
  const known=priced&&t.output>0?t.subtotal/t.output:null;
- const status=c.priceError?'Price register unavailable':!c.priceLoaded?'Loading ingredient prices…':t.complete?(est?'Estimated food cost · reference pricing or conversion':'Food cost calculated'):'Incomplete cost · '+t.missing+' unresolved ingredient line'+(t.missing===1?'':'s');
- out+='<section class="jc212-overview"><div class="jc212-title"><h2>'+H(jcMenuName(ctx.r))+'</h2><p>'+H(selected.sheet||selected.name||'')+(c.yieldNote?' · '+H(c.yieldNote):'')+'</p></div><div class="jc212-status '+(priced&&t.complete?'ok':'')+'">'+H(status)+'</div><div class="jc212-compare"><div><span>Food cost '+H(basisName)+'</span><strong>'+H(food!==null?M(food):known!==null?M(known):'—')+'</strong><small>'+H(food!==null?(est?'Estimated':'Calculated'):known!==null?'Known ingredients only · incomplete':'Cost pending')+'</small></div><div><span>Selling price '+H(basisName)+'</span><strong>'+H(salePrice!==null?M(salePrice):'—')+'</strong><small>'+H(c.sellingEdited?'Manual price scenario':c.sellingSource?'Toast menu price':!sale?'Preparation worksheet':'Toast price not matched')+'</small></div></div><div class="jc212-margin"><div><span>Food-only contribution</span><strong>'+H(fp.contribution===null?'—':M(fp.contribution))+'</strong></div><div><span>Food-only margin</span><strong>'+H(P(fp.gross))+'</strong></div></div><div class="jc212-foodpct">'+line('Food cost percentage',P(fp.percent))+'</div>';
- if(fp.percent!==null&&fp.percent>=0&&fp.percent<=100)out+='<div class="jc212-bar" aria-label="Food cost share"><div style="width:'+fp.percent.toFixed(3)+'%"></div></div>';
+ const quality=jcCostQuality(c,t),batchQuality=b&&bt?jcCostQuality({...b,prices:c.prices,priceLoaded:c.priceLoaded,priceError:c.priceError},bt):null;
+ const performance=jcCostPerformance(fp.percent),flag=(level,label)=>'<span class="jc214-flag '+level+'"><span aria-hidden="true"></span>'+H(label)+'</span>';
+ out+='<section class="jc212-overview"><div class="jc212-title"><h2>'+H(jcMenuName(ctx.r))+'</h2><p>'+H(selected.sheet||selected.name||'')+(c.yieldNote?' · '+H(c.yieldNote):'')+'</p></div><div class="jc214-status">'+flag(quality.level,quality.label)+(c.sellingEdited?flag('amber','Manual selling price'):'')+'</div><div class="jc212-compare"><div><span>Food cost '+H(basisName)+'</span><strong>'+H(food!==null?M(food):known!==null?M(known):'—')+'</strong><small>'+H(food!==null?(est?'Estimated':'Calculated'):known!==null?'Known ingredients only · incomplete':'Cost pending')+'</small></div><div><span>Selling price '+H(basisName)+'</span><strong>'+H(salePrice!==null?M(salePrice):'—')+'</strong><small>'+H(c.sellingEdited?'Manual price scenario':c.sellingSource?'Toast menu price':!sale?'Preparation worksheet':'Toast price not matched')+'</small></div></div><div class="jc212-margin"><div><span>Food Gross Profit ($)</span><strong>'+H(fp.contribution===null?'—':M(fp.contribution))+'</strong></div><div><span>Food Gross Margin (%)</span><strong>'+H(P(fp.gross))+'</strong></div></div><div class="jc212-foodpct">'+line('Food Cost (%)',P(fp.percent))+'</div><div class="jc214-performance">'+flag(performance.level,performance.label)+'<small>'+H(performance.note)+(quality.level==='red'&&fp.percent!==null?' · provisional, resolve cost flags first':'')+'</small></div>';
+ if(fp.percent!==null&&fp.percent>=0&&fp.percent<=100)out+='<div class="jc212-bar '+performance.level+'" aria-label="Food cost share"><div style="width:'+fp.percent.toFixed(3)+'%"></div></div>';
  if(food===null&&priced)out+='<p class="jc212-help">Margin is unavailable until all required ingredient costs and the serving yield are resolved.</p>';
  out+='</section>';
  // Production cost is shown once, and only when different from the single serving.
- if(b&&bt){let content=line(b.automatic?'Production batch yield':'Comparison yield',bt.output===null?'—':Q(bt.output)+' '+b.unit)+line(b.automatic?'Full batch cost':'Comparison worksheet cost',bt.totalComplete?M(bt.subtotal):M(bt.subtotal)+' (incomplete)')+(bs.orders!==null?line('Sellable orders',String(bs.orders)):'')+(bs.revenue!==null?line('Potential batch sales',M(bs.revenue)):'')+(bs.contribution!==null?line('Batch food contribution',M(bs.contribution)):'');out+=panel(b.automatic?'Production batch':'Worksheet comparison',content);}
+ if(b&&bt){let content=line(b.automatic?'Production batch yield':'Comparison yield',bt.output===null?'—':Q(bt.output)+' '+b.unit)+line(b.automatic?'Full batch cost':'Comparison worksheet cost',bt.totalComplete?M(bt.subtotal):M(bt.subtotal)+' (incomplete)')+(bs.orders!==null?line('Sellable orders',String(bs.orders)):'')+(bs.revenue!==null?line('Potential batch sales',M(bs.revenue)):'')+(bs.contribution!==null?line('Batch food contribution',M(bs.contribution)):'');out+=panel(b.automatic?'Production batch':'Worksheet comparison',flag(batchQuality.level,batchQuality.label)+content);}
  else if(t.output!==1)out+=panel('Production batch',line('Yield',t.output===null?'—':Q(t.output)+' '+unit)+line('Total batch cost',priced?M(t.subtotal)+(t.totalComplete?'':' (incomplete)'):'—'));
  const pending=c.rows.map((r,i)=>({r,v:t.rows[i]})).filter(x=>x.v.v===null);
  const batchPending=b&&bt?b.rows.map((r,i)=>({r,v:bt.rows[i]})).filter(x=>x.v.v===null&&!pending.some(y=>y.r.code===x.r.code&&y.v.status===x.v.status)):[];
- if(priced&&(pending.length||batchPending.length))out+=panel('Needs attention',pending.concat(batchPending).map(x=>'<div class="jc212-issue"><b>'+H(x.r.name||x.r.code)+'</b><small>'+H(x.v.status)+'</small></div>').join(''));
+ const allFlags=[...quality.flags,...(batchQuality?.flags||[]).map(x=>({...x,name:'Batch: '+x.name}))];
+ if(allFlags.length){const reds=allFlags.filter(x=>x.level==='red'),ambers=allFlags.filter(x=>x.level==='amber'),flagRows=xs=>xs.map(x=>'<div class="jc212-issue">'+flag(x.level,x.name)+'<small>'+H(x.reason)+'</small></div>').join('');
+  if(reds.length)out+=panel('Needs attention ('+reds.length+')',flagRows(reds));
+  if(ambers.length)out+=detail('Source & yield checks ('+ambers.length+')',flagRows(ambers));
+ }
  let rows='<div class="jc212-rowhead"><span>Ingredient</span><span>Quantity</span><span>Cost</span></div>'+c.rows.map((r,i)=>{const v=t.rows[i],p=c.prices.get(r.code),q=jcCN(r.qty),factor=jcCN(c.factor),used=q===null?'—':Q(q*(factor>0?factor:1))+' '+r.unit;return '<details class="jc212-ingredient"><summary><span><b>'+H(r.name||'Unmapped product')+'</b><small>'+H(r.code||'CT code pending')+'</small></span><span>'+H(used)+'</span><b>'+H(v.v===null?'—':M(v.v))+'</b></summary><div class="jc212-inner">'+line('Source recipe',r.source||selected.sheet||'')+line('Package price',p?M(Number(p.amount))+' / '+p.pack+' '+p.unit:'Not available')+line('Unit cost',M(jcCostUnitPrice(r,c.prices)))+line('Price date',p?.date||'Not available')+'<p>'+H(v.status)+'</p><p>'+H(p?.source||'No purchase source')+'</p>'+(v.conversionSource?'<p>'+H(v.conversionSource)+'</p>':'')+(r.code?'<button type="button" class="jcc-btn" data-cost-action="price-row" data-cost-row="'+i+'">'+(owner()?'Edit product price':'View product price')+'</button>':'')+'</div></details>';}).join('');
  out+=detail('Ingredients ('+c.rows.length+')',rows);
  out+=detail('25% / 30% food cost targets',fp.targets.map(x=>'<div class="jc212-target"><b>'+x.m+'% target</b>'+line('Required selling price',M(x.price))+line('Maximum food cost',M(x.max))+'<small>'+H(x.pass===null?'Pending complete food cost':x.pass?'Within target':'Above target')+'</small></div>').join(''));
@@ -13914,14 +13954,14 @@ async function jcCostAction(a,row){if(['saveprice','clearprice'].includes(a)&&!o
  if(a==='audit-costing'){
   if(c.auditRunning){toast('Costing audit already running.');return;}
   if(!c.priceLoaded||c.priceError){toast('Load the product cost register before auditing.',true);return;}
-  c.auditRunning=true;const uid=user()?.id,report=[['Recipe','Worksheet','Output quantity','Output unit','Known subtotal','Complete ingredient total','Cost per output','Missing lines','Status','Unresolved product / reason','Source notices']];
+  c.auditRunning=true;const uid=user()?.id,report=[['Recipe','Worksheet','Output quantity','Output unit','Known subtotal','Complete ingredient total','Cost per output','Missing lines','Status','Unresolved product / reason','Source notices','Cost quality flag','Review reasons','Toast selling price','Food cost %','Food gross margin %','Performance flag']];
   try{const list=jcCostRecipes();for(let index=0;index<list.length;index++){
     if(c!==jcCostState||uid!==user()?.id)throw Error('Session changed');
     const r=list[index];try{const x=workbookContext(r),z={r,x};if(!x.main){report.push([jcMenuName(r),'','','','','','','','No worksheet','','']);continue;}
-    for(const sheet of x.sheets){try{let d;if(x.soupBatch&&sheet.soupOz){const api=window.JCRecipeAdvanced,info=api.soupBatchVolume(x.soupBatch);d={rows:jcSoupScaleLines(api.soupEditableLines(x.soupBatch),sheet.soupOz,sheet.soupFraction?info.target:info.basis,!!sheet.soupFraction).map(a=>({code:a.code,name:a.name,qty:a.q,unit:a.unit})),warnings:['Soup preparation costing requires validation of prepared ingredient prices.'],yield:{q:sheet.soupFraction?sheet.soupOz/32:sheet.soupOz,unit:sheet.soupFraction?'qt':'fl oz'}};}else d=window.JCRecipeAdvanced.costSnapshot(sheet,x.main.id,jcCostProtectedId(z));const y=jcCostYield(sheet,d),raw=String(d.rawYield||'').match(/^\s*(\d+(?:\.\d+)?)\s+([a-z][a-z ]*)\s*$/i),rows=d.rows.map(row=>jcCostResolveCatalogRow(row,jcCostProducts())),cc={rows,prices:c.prices,factor:'1',yield:String(y?.q??raw?.[1]??''),unit:y?.unit||raw?.[2]||'',selling:'',target:'30',warnings:d.warnings||[],error:''},t=jcCostTotals(cc);report.push([jcMenuName(r),sheet.sheet||sheet.name,t.output??'',cc.unit,jcCM(t.subtotal),t.totalComplete?jcCM(t.subtotal):'',t.complete?jcCM(t.per):'',t.missing,t.complete?(t.estimated?'Estimated / reference':'Calculated'):t.totalComplete?'Yield missing':'Incomplete',rows.map((row,i)=>t.rows[i].v===null?row.code+' '+row.name+': '+t.rows[i].status:'').filter(Boolean).join(' | '),cc.warnings.join(' | ')]);}catch(e){report.push([jcMenuName(r),sheet.sheet||sheet.name,'','','','','','','Engine error','',String(e.message||e)]);}}
+    for(const sheet of x.sheets){try{let d;if(x.soupBatch&&sheet.soupOz){const api=window.JCRecipeAdvanced,info=api.soupBatchVolume(x.soupBatch);d={rows:jcSoupScaleLines(api.soupEditableLines(x.soupBatch),sheet.soupOz,sheet.soupFraction?info.target:info.basis,!!sheet.soupFraction).map(a=>({code:a.code,name:a.name,qty:a.q,unit:a.unit})),warnings:['Soup preparation costing requires validation of prepared ingredient prices.'],yield:{q:sheet.soupFraction?sheet.soupOz/32:sheet.soupOz,unit:sheet.soupFraction?'qt':'fl oz'}};}else d=window.JCRecipeAdvanced.costSnapshot(sheet,x.main.id,jcCostProtectedId(z));const y=jcCostYield(sheet,d),raw=String(d.rawYield||'').match(/^\s*(\d+(?:\.\d+)?)\s+([a-z][a-z ]*)\s*$/i),rows=d.rows.map(row=>jcCostResolveCatalogRow(row,jcCostProducts())),cc={rows,prices:c.prices,factor:'1',yield:String(y?.q??raw?.[1]??''),unit:y?.unit||raw?.[2]||'',selling:'',target:'30',warnings:d.warnings||[],error:''},t=jcCostTotals(cc);report.push([jcMenuName(r),sheet.sheet||sheet.name,t.output??'',cc.unit,jcCM(t.subtotal),t.totalComplete?jcCM(t.subtotal):'',t.complete?jcCM(t.per):'',t.missing,t.complete?(t.estimated?'Estimated / reference':'Calculated'):t.totalComplete?'Yield missing':'Incomplete',rows.map((row,i)=>t.rows[i].v===null?row.code+' '+row.name+': '+t.rows[i].status:'').filter(Boolean).join(' | '),cc.warnings.join(' | '),...(()=>{const quality=jcCostQuality(cc,t);const tc={...c,mode:'existing',sheet:sheet.id,unit:cc.unit,selling:'',sellingEdited:false,sellingSource:''};if(sheet.id===x.main.id&&jcToastKey(r.name)==='beef with broccoli'&&Number(cc.yield)===1)tc.unit='portions';jcToastApply(tc,z);const metrics=jcFoodMetrics(tc.selling,t.per),perf=jcCostPerformance(metrics.percent);return [quality.level,quality.flags.map(f=>f.level+': '+f.name+' — '+f.reason).join(' | '),tc.selling,metrics.percent===null?'':metrics.percent.toFixed(2),metrics.gross===null?'':metrics.gross.toFixed(2),perf.label];})()]);}catch(e){report.push([jcMenuName(r),sheet.sheet||sheet.name,'','','','','','','Engine error','',String(e.message||e)]);}}
     }catch(e){report.push([jcMenuName(r),'','','','','','','','Source error','',String(e.message||e)]);}if(index%5===0)await new Promise(resolve=>setTimeout(resolve,0));
    }
-   const esc=v=>'"'+String(v??'').replace(/^[=+@-]/,"'if(a==='back'){c.mode=c.returnMode;render();return;}").replace(/"/g,'""')+'"',csv=report.map(row=>row.map(esc).join(',')).join('\r\n'),url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='Jeng-Chi-Costing-Audit-Compact-210.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),60000);toast('Costing audit exported.');
+   const esc=v=>'"'+String(v??'').replace(/^[=+@-]/,"'$&").replace(/"/g,'""')+'"',csv=report.map(row=>row.map(esc).join(',')).join('\r\n'),url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='Jeng-Chi-Costing-Audit-Compact-214.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),60000);toast('Costing audit exported.');
   }catch(e){toast(e.message||String(e),true);}finally{c.auditRunning=false;}return;
  }
  if(a==='saveprice'){const p=c.priceDraft||c.prices.get(c.priceCode);if(!c.priceCode||!p||jcCN(p.amount)===null||Number(p.amount)<0||!(Number(p.pack)>0)||!(Number(p.usable)>0&&Number(p.usable)<=100)||!p.unit||!String(p.source||'').trim()){toast('Enter a product, valid package cost, quantity, recovery and source.',true);return;}try{if(!/^[PR][0-9]+$/.test(c.priceCode))throw Error('Select a valid purchased CrunchTime product.');if(!c.priceLoaded||c.priceError)throw Error('Cost register unavailable. Refresh before saving.');const id=user()?.id,code=c.priceCode,date=p.date||new Date().toISOString().slice(0,10),record={ct_code:code,amount:Number(p.amount),pack:Number(p.pack),unit:p.unit,usable:Number(p.usable),source:p.source,price_date:date,price_type:'manual',updated_at:new Date().toISOString()};const {data,error}=await client().from('jc_recipe_cost_master').upsert(record,{onConflict:'ct_code'}).select('ct_code').single();if(error||!data)throw error||Error('Price was not saved');if(id!==user()?.id||!owner()||c!==jcCostState)return;c.prices.set(code,{...p,date,price_type:'manual'});c.priceDraft=null;toast('Product price saved. Linked costs recalculated.');render();}catch(e){toast(e.message||String(e),true);}return;}
@@ -15056,5 +15096,19 @@ html:has(.jc-cost-standalone),body:has(.jc-cost-standalone),#recipeLibraryPanel:
  #jcCoreApp .jc-cost-standalone .jcc{padding:8px!important}
  #jcCoreApp .jc-cost-standalone .jcc-existing .jcc-tabs{grid-template-columns:repeat(2,minmax(0,1fr))!important}
 }
+</style>
+<style id="jcCostFlags214">
+#jcCoreApp .jc214-status,#jcCoreApp .jc214-performance{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin:10px 0 12px}
+#jcCoreApp .jc214-performance small{font-size:11px;line-height:1.4;color:#59695f}
+#jcCoreApp .jc214-flag{display:inline-flex;gap:6px;align-items:center;border:1px solid currentColor;border-radius:5px;padding:5px 8px;font-weight:700;font-size:11px;line-height:1.3;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+#jcCoreApp .jc214-flag>span{width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:currentColor}
+#jcCoreApp .jc214-flag.green{color:#205c38;background:#e8f4eb}
+#jcCoreApp .jc214-flag.amber{color:#875516;background:#fff4dc}
+#jcCoreApp .jc214-flag.red{color:#a42c35;background:#fceced}
+#jcCoreApp .jc214-flag.neutral{color:#66746c;background:#f3f5f3}
+#jcCoreApp .jc212-bar.green>div{background:#3f8b59}
+#jcCoreApp .jc212-bar.amber>div{background:#b87a24}
+#jcCoreApp .jc212-bar.red>div{background:#b63e47}
+#jcCoreApp .jc212-issue small{color:#52645a}
 </style>
 </body></html>
