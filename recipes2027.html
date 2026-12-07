@@ -7433,6 +7433,16 @@ function state(sheet){
  const correction=sheet.chef_revision_20261204;
  if(correction&&!A.drafts.has(sheet.component_id)&&!A.published.has(sheet.component_id))return {...d,cells:{...correction.cells},added_rows:correction.added_rows||[],removed_rows:correction.removed_rows||[]};
  if(sheet.component_id==='bcf46753-2d5c-5306-a6b1-c27fd8f24e0d'&&!A.drafts.has(sheet.component_id)&&!A.published.has(sheet.component_id)){return {...d,cells:{...(d.cells||{}),'11:2':'Egg Shell Large','11:3':'P1162','11:7':'P1162 | Egg Shell Large'},removed_rows:[...new Set([...(d.removed_rows||[]),15])]};}
+ // Beef Juicy production standards: use US weight units; retain editable live overrides.
+ const beefStandards={
+ 'b1e849a7-23e5-593f-97a2-9104f34ebc84':{'4:6':'10 lb','8:0':40,'8:1':'lb'},
+ '81b390ad-230e-580f-b137-c300f57a2558':{'4:6':'10 lb','8:0':18,'8:1':'lb'},
+ 'e0b317b8-0572-5832-aa78-f67b94c70f36':{'4:6':'30 lb','9:0':30,'9:1':'lb','9:2':'Tap Water','9:3':'R1326','9:7':'R1326 | Tap Water','10:0':56,'10:1':'oz'},
+ 'e08a0d11-ee85-5a69-85b0-6ade9e8cecd7':{'4:6':'95 lb','10:0':27.5,'10:1':'lb','10:2':'Tap Water','10:3':'R1326','10:7':'R1326 | Tap Water'},
+ 'c5c1f89e-d212-5f6d-801f-eaa1fc976bd6':{'4:6':6,'10:0':58*16/2020*6,'10:1':'oz'},
+ '4593d49a-4de7-5b2c-94ba-d75738596152':{'4:6':'90 lb (5 batches)','13:2':'Tap Water','13:3':'R1326','13:7':'R1326 | Tap Water'}
+ }[sheet.component_id];
+ if(beefStandards){const cells={...beefStandards,...(d.cells||{})};return {...d,cells};}
  const defaults=jcMustardTrialDefaults[sheet.component_id]||jcPorkChopDefaults[sheet.component_id];
  if(sheet.component_id==='2a277004-4d2d-5ba2-94ca-e2590dec0334')return {...d,cells:jc241CeleryCells({'4:6':1445,...(d.cells||{})})};
  return defaults?{...d,cells:{...defaults,...(d.cells||{})}}:d;
@@ -13091,6 +13101,17 @@ function jc239BeefRecovery(sheet,lines=null){
  return {inputLb,greaseLb,meatLb,estimated:!!y?.estimated,valid:inputLb>0&&greaseLb>0&&meatLb>=0};
 }
 // Independent six-piece reconciliation: compare current serving quantities with the live filling master.
+// Mass-balance checks are source-specific; a planning target is never a measured actual.
+function jc252BeefProductionAudit(sheet,lines){
+ const id=sheet?.component_id,ids={'e0b317b8-0572-5832-aa78-f67b94c70f36':'jelly','e08a0d11-ee85-5a69-85b0-6ade9e8cecd7':'dough','81b390ad-230e-580f-b137-c300f57a2558':'celery','4593d49a-4de7-5b2c-94ba-d75738596152':'lard','c4453b8d-c554-5515-9137-54443c69fe00':'lard'},kind=ids[id];if(!kind)return [];
+ const asLb=x=>{const q=Number(x.q);if(!Number.isFinite(q)||q<0||x.q===''||x.q==null)return null;const u=String(x.unit||'').toLowerCase();if(x.code==='P6712'&&/^bottles?$/.test(u))return q;return groupConvert(q,u,'lb',x.name)?.quantity??null;};
+ const masses=lines.map(asLb);if(!lines.length||masses.some(v=>v===null||!Number.isFinite(v)))return [];
+ const input=masses.reduce((a,b)=>a+b,0),y=measuredYield(sheet),out=y?groupConvert(y.q,y.unit,'lb',sheet.name)?.quantity:null;
+ if(!(input>0&&out>0))return [];
+ const warnings=[];if(out>input+0.01)warnings.push(sheet.name+': finished yield exceeds listed input mass; reconcile omitted inputs or yield before costing');
+ else if(kind==='jelly'){const gel=lines.filter(x=>x.code==='P6712').map(asLb).reduce((a,b)=>a+b,0);if(gel/out>0.04)warnings.push('Estimated production target: Beef Stock Jelly gelatin is '+(100*gel/out).toFixed(2)+'% of target mass. Retain existing formula pending a controlled texture trial; theoretical input '+input.toFixed(3)+' lb, target '+out.toFixed(3)+' lb.');}
+ return warnings;
+}
 function jc243BeefOrderAudit(sheet,direct){
  if(sheet?.component_id!=='c5c1f89e-d212-5f6d-801f-eaa1fc976bd6')return [];
  const all=bridge()?.getLibrary()?.sheets||[],src=all.find(x=>x.component_id==='2a277004-4d2d-5ba2-94ca-e2590dec0334'&&x.file===sheet.file);
@@ -13130,11 +13151,11 @@ window.JCRecipeAdvanced={
    if([jcCrabBatchId,jcCrabOrderId].includes(sheet.component_id)){for(const [code,name,unit] of [['P1387','Wrapper Wonton','each'],['P1227','Oil Shortening Frying','oz']])if(!direct.some(x=>x.code===code))direct.push({code,name,q:'',unit});}
    const inspect=(src,label)=>{const st=state(src),removed=new Set((st.removed_rows||[]).map(String));for(const r of src.rows||[]){if(!ingredientRow(src,r.r)||removed.has(String(r.r)))continue;const p=productForRow(src,r.r),q=cellValue(src,r.r,0);if(!jc251ExcludedServingItem(src,p)&&p.name&&(q===''||q==null||!Number.isFinite(Number(q))))warnings.push(label+' / '+p.name+': quantity needs verification');}for(const r of st.added_rows||[]){const p=addedProductLabel(r.cells||{}),q=r.cells?.[0];if(!jc251ExcludedServingItem(src,p)&&p.name&&(q===''||q==null||!Number.isFinite(Number(q))))warnings.push(label+' / '+p.name+': quantity needs verification');}};
    inspect(sheet,sheet.name);
-   warnings.push(...jc243BeefOrderAudit(sheet,direct));
+   warnings.push(...jc243BeefOrderAudit(sheet,direct),...jc252BeefProductionAudit(sheet,direct));
    if(sheet.component_id==='c5c1f89e-d212-5f6d-801f-eaa1fc976bd6')warnings.push(...jc244BeefDependencyAudit(b.nodes));
    const add=(x,source,prep=null,recovery=null)=>{if(!/-INTERNAL$/i.test(String(x.code||'')))rows.push({code:x.code||'',name:x.name||'',qty:x.q,unit:x.unit||'',source,...(prep?{prep}: {}),...(recovery&&x.code==='P1217'?{recovery}: {})});};
    const directRecovery=jc239BeefRecovery(sheet,direct);direct.forEach(x=>add(x,'Main worksheet',null,directRecovery));
-   for(const g of b.groups){const prep=b.nodes.find(n=>n.key===g.key);const recovery=jc239BeefRecovery(g.sourceSheet||preparedSource(sheet,g.code));g.lines.forEach(x=>add(x,g.name,prep,recovery));if(g.yield?.estimated)warnings.push(g.name+': allocation uses a target/estimated production yield');const src=g.sourceSheet||preparedSource(sheet,g.code);if(src){const at=warnings.length;inspect(src,g.name);if(prep)prep.issues.push(...warnings.slice(at));}}
+   for(const g of b.groups){const prep=b.nodes.find(n=>n.key===g.key);const recovery=jc239BeefRecovery(g.sourceSheet||preparedSource(sheet,g.code));g.lines.forEach(x=>add(x,g.name,prep,recovery));if(g.yield?.estimated)warnings.push(g.name+': allocation uses a target/estimated production yield');const src=g.sourceSheet||preparedSource(sheet,g.code);if(src){const at=warnings.length;inspect(src,g.name);if(prep)prep.issues.push(...warnings.slice(at));warnings.push(...jc252BeefProductionAudit(src,liveIngredientLines(src)));}}
    for(const x of direct)if(/-INTERNAL$/i.test(x.code||'')&&x.q<=0)warnings.push(x.name+': nonpositive preparation quantity');
    let y=null;try{y=measuredYield(sheet);}catch(e){}
    if(y?.estimated)warnings.push('Selected worksheet uses a target rather than measured output yield');
@@ -13196,7 +13217,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=251;
+const JC_COMPACT_BUILD=252;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
