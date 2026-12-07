@@ -6505,7 +6505,7 @@ async function afterLogin(){
   $('jcLibLogin').disabled=!!user;
   $('jcLibSyncStatus').textContent=loginUser?(editorRole?`Connected as ${editorRole} · protected session`:'Signed in, but user is not yet authorized for Recipe Library'):'Private cloud archive · authentication required';
   if(window.JCRecipeCore?.onAuthChange)window.JCRecipeCore.onAuthChange().catch(e=>console.warn('RecipeOS session restoration:',e));
-  if(editorRole){try{if(!lib.sheets.length)await loadCloudLibrary();await reloadServerEdits(false);}catch(e){console.warn('Optional legacy Excel view unavailable:',e);}}
+  if(editorRole&&!window.JCRecipeCore){try{if(!lib.sheets.length)await loadCloudLibrary();await reloadServerEdits(false);}catch(e){console.warn('Optional legacy Excel view unavailable:',e);}}
   if(currentSheet)drawSheets();
 }
 let cloudLibraryPending=null,cloudLibraryError=null;
@@ -6555,6 +6555,17 @@ function jcSnapshotMatches(row,m){
  return !!row&&!!row.snapshot&&row.id===m.id&&row.component_id===m.component_id&&row.workbook_name===m.workbook_name&&row.worksheet_name===m.worksheet_name&&row.worksheet_order===m.worksheet_order&&row.source_sha256===m.source_sha256&&row.updated_at===m.updated_at;
 }
 async function jcSnapshotRequest(query,label){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),25000);try{const res=await query.abortSignal(controller.signal);if(controller.signal.aborted)throw Error(label+' timed out. Retry synchronization.');return res;}finally{clearTimeout(timer);}}
+async function jcFetchSnapshotBundle(chunk,columns){
+ const ids=chunk.map(m=>m.id);
+ const res=await jcSnapshotRequest(client.rpc('jc_recipe_snapshot_bundle',{p_ids:ids}),'Compact worksheet download');
+ if(res.error){
+  if(['42501','PGRST202','PGRST301','42883'].includes(String(res.error.code||'')))return jcSnapshotRequest(client.from('jc_recipe_library_locations').select(columns+',snapshot').in('id',ids),'Worksheet download');
+  throw res.error;
+ }
+ const bundle=res.data;if(!bundle||!Array.isArray(bundle.rows)||!bundle.styles||typeof bundle.styles!=='object')throw Error('Invalid compact worksheet response');
+ const data=bundle.rows.map(row=>{const {style_key,...rest}=row;if(style_key!==null&&style_key!==undefined){if(!Object.hasOwn(bundle.styles,style_key))throw Error('Worksheet style data missing');rest.snapshot={...rest.snapshot,styles:bundle.styles[style_key]};}return rest;});
+ return {data,error:null};
+}
 async function jcFetchSnapshotRows(key){
  const columns='id,component_id,workbook_name,worksheet_name,worksheet_order,source_sha256,updated_at';
  const cacheRead=jcSnapshotMemory?.key===key?Promise.resolve(jcSnapshotMemory.rows):jcSnapshotStore('get',key);
@@ -6568,10 +6579,10 @@ async function jcFetchSnapshotRows(key){
  const cached=await Promise.race([cacheRead,new Promise(resolve=>setTimeout(()=>resolve(null),5000))]);const previous=new Map((Array.isArray(cached)?cached:[]).map(row=>[row.id,row]));if(key!==jcSnapshotKey())throw Error('Recipe session changed during synchronization');
  if(new Set(manifest.map(m=>m.id)).size!==manifest.length)throw Error('Recipe index changed during synchronization; refresh to retry.');
  const missing=manifest.filter(m=>!jcSnapshotMatches(previous.get(m.id),m)),fresh=new Map();
- const chunks=[];for(let i=0;i<missing.length;i+=50)chunks.push(missing.slice(i,i+50));
+ const ordered=[...missing].sort((a,b)=>String(a.workbook_name).localeCompare(String(b.workbook_name))||a.worksheet_order-b.worksheet_order),chunks=[];for(let i=0;i<ordered.length;i+=75)chunks.push(ordered.slice(i,i+75));
  const progress=()=>window.JCRecipeCore?.syncProgress?.('Checking '+(manifest.length-missing.length+fresh.size)+' of '+manifest.length+' worksheets…');progress();
- for(let i=0;i<chunks.length;i+=4){
-  const pages=await Promise.all(chunks.slice(i,i+4).map(chunk=>jcSnapshotRequest(client.from('jc_recipe_library_locations').select(columns+',snapshot').in('id',chunk.map(m=>m.id)),'Worksheet download')));
+ for(let i=0;i<chunks.length;i+=6){
+  const pages=await Promise.all(chunks.slice(i,i+6).map(chunk=>jcFetchSnapshotBundle(chunk,columns)));
   for(const page of pages){if(page.error)throw page.error;for(const row of page.data||[])fresh.set(row.id,row);}progress();
   if(key!==jcSnapshotKey())throw Error('Recipe session changed during synchronization');
  }
@@ -11461,7 +11472,8 @@ function jcSyncGarlicDraft(sheet,d){
  if(q===''||q==null||!Number.isFinite(Number(q))||Number(q)<0||!['oz','lb'].includes(unit.toLowerCase()))throw Error('Enter a nonnegative garlic weight in oz or lb.');
  f[0].set(0,Number(q));f[0].set(1,unit);
 }
-function liveIngredientLines(sheet){return jcGarlicSynchronizeLines(sheet,jcRawLiveIngredientLines(sheet));}
+function jc251ExcludedServingItem(sheet,item){return sheet?.component_id==='c5c1f89e-d212-5f6d-801f-eaa1fc976bd6'&&/^(?:house[- ]made\s+)?ginger vinegar$/i.test(String(item?.name||'').trim());}
+function liveIngredientLines(sheet){return jcGarlicSynchronizeLines(sheet,jcRawLiveIngredientLines(sheet)).filter(x=>!jc251ExcludedServingItem(sheet,x));}
 function jcRawLiveIngredientLines(sheet){
  const out=[],st=state(sheet),removed=new Set((st.removed_rows||[]).map(String));
  for(const row of sheet.rows||[]){
@@ -13113,10 +13125,10 @@ window.JCRecipeAdvanced={
   const prev=protectedMain,pm=activeMainDish;
   try{
    protectedMain=protectedId||null;activeMainDish=mainId||sheet.id;
-   const direct=overrideLines?[...overrideLines]:liveIngredientLines(sheet),b=livePrepBreakdown(sheet,overrideLines),warnings=[...b.warnings],rows=[];
+   const direct=(overrideLines?[...overrideLines]:liveIngredientLines(sheet)).filter(x=>!jc251ExcludedServingItem(sheet,x)),b=livePrepBreakdown(sheet,direct),warnings=[...b.warnings],rows=[];
    if(sheet.component_id===jcCrabBatchId){for(const r of state(sheet).added_rows||[]){const p=addedProductLabel(r.cells||{});if(['P1387','P1227'].includes(p.code)&&!direct.some(x=>x.code===p.code))direct.push({...p,q:'',unit:String(r.cells?.[1]||'')});}}
    if([jcCrabBatchId,jcCrabOrderId].includes(sheet.component_id)){for(const [code,name,unit] of [['P1387','Wrapper Wonton','each'],['P1227','Oil Shortening Frying','oz']])if(!direct.some(x=>x.code===code))direct.push({code,name,q:'',unit});}
-   const inspect=(src,label)=>{const st=state(src),removed=new Set((st.removed_rows||[]).map(String));for(const r of src.rows||[]){if(!ingredientRow(src,r.r)||removed.has(String(r.r)))continue;const p=productForRow(src,r.r),q=cellValue(src,r.r,0);if(p.name&&(q===''||q==null||!Number.isFinite(Number(q))))warnings.push(label+' / '+p.name+': quantity needs verification');}for(const r of st.added_rows||[]){const p=addedProductLabel(r.cells||{}),q=r.cells?.[0];if(p.name&&(q===''||q==null||!Number.isFinite(Number(q))))warnings.push(label+' / '+p.name+': quantity needs verification');}};
+   const inspect=(src,label)=>{const st=state(src),removed=new Set((st.removed_rows||[]).map(String));for(const r of src.rows||[]){if(!ingredientRow(src,r.r)||removed.has(String(r.r)))continue;const p=productForRow(src,r.r),q=cellValue(src,r.r,0);if(!jc251ExcludedServingItem(src,p)&&p.name&&(q===''||q==null||!Number.isFinite(Number(q))))warnings.push(label+' / '+p.name+': quantity needs verification');}for(const r of st.added_rows||[]){const p=addedProductLabel(r.cells||{}),q=r.cells?.[0];if(!jc251ExcludedServingItem(src,p)&&p.name&&(q===''||q==null||!Number.isFinite(Number(q))))warnings.push(label+' / '+p.name+': quantity needs verification');}};
    inspect(sheet,sheet.name);
    warnings.push(...jc243BeefOrderAudit(sheet,direct));
    if(sheet.component_id==='c5c1f89e-d212-5f6d-801f-eaa1fc976bd6')warnings.push(...jc244BeefDependencyAudit(b.nodes));
@@ -13139,6 +13151,7 @@ window.JCRecipeAdvanced={
   finally{A.active=previous.active;A.selectedCell=previous.cell;protectedMain=previous.protectedMain;activeMainDish=previous.activeMainDish;flushBatchInput=previous.flushBatchInput;}
  },
  customCakePrepTabs:jcCustomCakePrepTabs,
+ calculationRevision:()=>jcCalcRevision,
  revisionTimes:()=>[...Array.from(A.drafts.values(),d=>d.updated_at),...Array.from(A.published.values(),p=>p.published_at)],
  soupPrepSteps:sheet=>jcPrepProcedures[jcPrepKey(sheet)]||[],
  soupBatchVolume:jcSoupBatchVolume,soupEditableLines:jcSoupEditableLines,soupServingSize:jcSoupServingSize,soupEdit:jcSoupEdit,
@@ -13183,7 +13196,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=250;
+const JC_COMPACT_BUILD=251;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -13865,7 +13878,8 @@ function jcCostTotals(c){const f=jcCN(c.factor),y=jcCN(c.yield),p=jcCN(c.selling
 }
 function jcFoodMetrics(price,food){const p=jcCN(price),f=jcCN(food),ok=f!==null&&f>=0,valid=p!==null&&p>0;return {food:ok?f:null,percent:ok&&valid?f/p*100:null,gross:ok&&valid?(p-f)/p*100:null,contribution:ok&&valid?p-f:null,targets:[25,30].map(m=>({m,price:ok?Math.ceil((f/(m/100)-1e-10)*100)/100:null,max:valid?p*m/100:null,pass:ok&&valid?f/p*100<=m+1e-9:null}))};}
 const jcCostRecipes=()=>cache.recipes.filter(r=>jcMenuVisible(r)&&!jcIsCombo(r)&&!jcIsPackage(r)).sort((a,b)=>jcMenuName(a).localeCompare(jcMenuName(b)));
-const jcCostProducts=()=>[...new Map(cache.products.filter(p=>p.ct_code&&!/-INTERNAL$/i.test(p.ct_code)).map(p=>[p.ct_code,p])).values()].sort((a,b)=>String(a.canonical_name).localeCompare(String(b.canonical_name)));
+let jc251ProductSource=null,jc251ProductList=[];
+const jcCostProducts=()=>{if(jc251ProductSource!==cache.products){jc251ProductSource=cache.products;jc251ProductList=[...new Map(cache.products.filter(p=>p.ct_code&&!/-INTERNAL$/i.test(p.ct_code)).map(p=>[p.ct_code,p])).values()].sort((a,b)=>String(a.canonical_name).localeCompare(String(b.canonical_name)));}return jc251ProductList;};
 
 function jcCostSearch(products,query){
  const q=String(query||'').trim().toLowerCase(),terms=q.split(/\s+/).filter(Boolean);
@@ -13929,8 +13943,8 @@ function jc231DumplingPlan(spec,orderCost,price,fillingYield,fillingCost){
  return {each,orders,remainder:fillingYield%spec.pieces,pieces:fillingYield,fullCost:each===null?null:each*fillingYield,fillingCost:Number.isFinite(fillingCost)?fillingCost:null,sales:Number.isFinite(price)&&price>0?orders*price:null};
 }
 
-function jcCostCtx(c){const r=jcCostRecipes().find(x=>x.id===c.recipe);if(!r)return null;const old=state.wbSheet;try{state.wbSheet=null;return {r,x:workbookContext(r)};}finally{state.wbSheet=old;}}
-function jcCostClear(c){c.tabSnapshots=null;c.preparations=[];c.prepExpanded=false;c.supportOpen=false;c.supportSnapshots=null;c.batch=null;c.batchSheet='';c.rows=[];c.warnings=[];c.error='';c.yield='';c.yieldNote='';c.unit='portions';c.factor='1';c.selling='';c.sellingEdited=false;c.sellingSource='';}
+function jcCostCtx(c){const r=jcCostRecipes().find(x=>x.id===c.recipe);if(!r)return null;const lib=bridge()?.getLibrary(),rev=window.JCRecipeAdvanced?.calculationRevision?.(),cached=c.contextMemo;if(cached&&cached.r===r&&cached.lib===lib&&cached.rev===rev)return cached.value;const old=state.wbSheet;try{state.wbSheet=null;const value={r,x:workbookContext(r)};if(value.x?.main)c.contextMemo={r,lib,rev:window.JCRecipeAdvanced?.calculationRevision?.(),value};return value;}finally{state.wbSheet=old;}}
+function jcCostClear(c){const lib=bridge()?.getLibrary(),rev=window.JCRecipeAdvanced?.calculationRevision?.();if(c.tabRecipe!==c.recipe||c.tabLib!==lib||c.tabRevision!==rev){c.tabSnapshots=null;c.tabRecipe=c.recipe;c.tabLib=lib;c.tabRevision=rev;}c.preparations=[];c.prepExpanded=false;c.supportOpen=false;c.supportSnapshots=null;c.batch=null;c.batchSheet='';c.rows=[];c.warnings=[];c.error='';c.yield='';c.yieldNote='';c.unit='portions';c.factor='1';c.selling='';c.sellingEdited=false;c.sellingSource='';}
 /* Toast selling prices are separate from purchased ingredient prices. */
 const jcToastKey=s=>String(s||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 function jcToastUnit(s){const k=jcToastKey(s);if(/^(portion|portions|serving|servings|slice|slices|order|orders)$/.test(k))return 'portion';if(/^(each|ea|pc|pcs|piece|pieces|cookie|cookies|large cookie|large cookies|puff|puffs|eclair|eclairs|macaron|macarons)$/.test(k))return 'each';if(/^(bag|bags)$/.test(k))return 'bag';if(/^(pack|packs|10 pk)$/.test(k))return 'pack';return '';}
@@ -14321,7 +14335,7 @@ async function jcCostAction(a,row){if(['saveprice','clearprice'].includes(a)&&!o
  if(a==='clearprice'){const code=c.priceCode;if(!c.prices.has(code)||!confirm('Remove saved price for '+code+'? Linked recipe costs will become unresolved.'))return;try{const {data,error}=await client().from('jc_recipe_cost_master').delete().eq('ct_code',code).select('ct_code');if(error||!data?.length)throw error||Error('Price was not removed');if(c!==jcCostState||!owner())return;c.prices.delete(code);c.priceDraft=null;render();}catch(e){toast(e.message||String(e),true);}return;}
  if(a==='add'){c.rows.push({name:'',code:'',qty:'',unit:'oz',source:'New recipe'});render();return;}
  if(a==='remove'){c.rows.splice(i,1);render();return;}
- if(a==='reload'){const keep={factor:c.factor,target:c.target,...(c.sellingEdited?{selling:c.selling,sellingEdited:true,sellingSource:''}:{})};jcCostLoad(c);Object.assign(c,keep);c.priceLoaded=false;c.toastLoaded=false;render();return;}
+ if(a==='reload'){c.contextMemo=null;c.tabSnapshots=null;const keep={factor:c.factor,target:c.target,...(c.sellingEdited?{selling:c.selling,sellingEdited:true,sellingSource:''}:{})};jcCostLoad(c);Object.assign(c,keep);c.priceLoaded=false;c.toastLoaded=false;render();return;}
  if(a==='export'){try{if(!c.rows.length)throw Error('Select a recipe or add ingredients first');const t=jcCostTotals(c),rows=[['Costing snapshot — review invoice, market reference and manual price sources'],['Recipe: '+(c.name||'New recipe')],['Output: '+(t.output??'Pending')+' '+c.unit],['Total cost: '+(t.totalComplete?jcCM(t.subtotal):'Unresolved; known subtotal '+jcCM(t.subtotal))],['Cost per output: '+jcCM(t.per??NaN)],...(c.batch?(()=>{const b=jcCostBatchStats(c);return [['Production comparison: '+c.batch.name],['Production output: '+(b.t.output??'Pending')+' '+c.batch.unit],['Production known subtotal: '+jcCM(b.t.subtotal)],['Production total: '+(b.t.totalComplete?jcCM(b.t.subtotal):'Unresolved')],['Production cost per unit: '+jcCM(b.t.per??NaN)],['Sellable orders: '+(b.orders??'Not verified')],['Potential batch sales: '+jcCM(b.revenue??NaN)],['Batch ingredient contribution: '+jcCM(b.contribution??NaN)]];})():[]),['Food cost: '+(t.percent===null?'Pending':t.percent.toFixed(2)+'%')],['Ingredient margin: '+(t.percent===null?'Pending':(100-t.percent).toFixed(2)+'%')],['Ingredient contribution per output: '+jcCM(t.margin??NaN)],...jcFoodMetrics(c.selling,t.per).targets.map(x=>['Target '+x.m+'% food cost selling price: '+jcCM(x.price??NaN),'Maximum ingredient cost: '+jcCM(x.max??NaN)]),['Product','CT code','Source','Qty','Unit','Price status','Cost','Price reference'],...c.rows.map((r,i)=>[r.name,r.code,r.source,jcCN(r.qty)===null?'Pending':jcCF(Number(r.qty)*(Number(c.factor)||1)),r.unit,t.rows[i].status,jcCM(t.rows[i].v??NaN),[c.prices.get(r.code)?.source||'',t.rows[i].conversionSource||''].filter(Boolean).join(' | ')]),...c.warnings.map(w=>[w])];const data=await jcXWorkbook([jcXSummary('Costing Scenario',rows)]);if(jcCostUser!==user()?.id)throw Error('Session changed');const url=URL.createObjectURL(new Blob([data],{type:jcXMime})),a=document.createElement('a');a.href=url;a.download=jcXFile(c.name||'New Recipe')+' - Costing Scenario.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}catch(e){toast(e.message||String(e),true);}}
 }
 
