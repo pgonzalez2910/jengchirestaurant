@@ -10882,6 +10882,9 @@ function fillingLine(sheet,src,row,servings,outputUnit){
  return {q:amount,unit,code:p.code,name:p.name,selector:p.code+' | '+p.name};
 }
 function liveFillingLine(sheet,row,servings){
+ // Resolve Beef Juicy wrapper consumption before legacy cached Excel formulas.
+ // Both workbook rendering and all cost/catering snapshots use this same live line.
+ const beefWrapper=jc247BeefWrapperLine(sheet,row,servings);if(beefWrapper)return beefWrapper;
  if(jcMacaronServingMasters[sheet?.component_id]){const ref=fillingReference(sheet,row);return ref?fillingLine(sheet,ref.src,ref.row,1,''):null;}
  if(jcClearBeefChild(sheet)){const ref=fillingReference(sheet,row);return ref?jcClearBeefLine(sheet,ref.src,ref.row):null;}
  if(jcVeganSpinachChild(sheet)){const ref=fillingReference(sheet,row);return ref?jcVeganLinkedLine(sheet,ref.src,ref.row):null;}
@@ -10894,19 +10897,16 @@ function liveFillingLine(sheet,row,servings){
  return fillingLine(sheet,ref.src,ref.row,servings===undefined?yieldValue(sheet):servings,String(original(sheet,row,1)||'oz'));
 }
 function jc246BeefWrapperOz(pieces){return 58*16/2020*pieces;}
+function jc247BeefWrapperLine(sheet,row,servings){
+ if(sheet?.component_id!=='c5c1f89e-d212-5f6d-801f-eaa1fc976bd6'||Number(row)!==10)return null;
+ const count=Number(servings===undefined?yieldValue(sheet):servings);
+ const q=Number.isFinite(count)&&count>0?jc246BeefWrapperOz(count):'';
+ return {q,unit:'oz',code:'DD-INTERNAL',name:'White Dumpling Dough',selector:'DD-INTERNAL | White Dumpling Dough'};
+}
 function linkedFormulaValue(sheet,row,col,cell){
  const tartServing=jcTartServingQty(sheet,row,col,cell);if(tartServing!==undefined)return tartServing;
  if(jcClearBeefSize(sheet)===16)return null; // Medium uses its own stored quantities, not archived Large formulas.
  if(col!==0||!cell?.f||typeof cell.v!=='number')return null;
- // Beef Juicy: separate dough produced from dough consumed. Historical Dough Control workbook
- // specifies 58 lb used for 2,020 pieces (13.02 g each), not the full 95 lb production yield.
- // This is a documented reference portion, not measured current production.
- if(sheet.component_id==='c5c1f89e-d212-5f6d-801f-eaa1fc976bd6'&&Number(row)===10&&String(original(sheet,row,3)).trim()==='DD-INTERNAL'){
-  const pieces=isProtected(sheet)?yieldValue(sheet,true):yieldValue(sheet);
-  const edits=state(sheet).cells||{},saved=edits['10:0'],savedUnit=String(edits['10:1']??original(sheet,row,1)).trim().toLowerCase();
-  if(saved!==undefined&&saved!==null&&String(saved).trim()!==''&&Number.isFinite(Number(saved))&&Number(saved)>0&&savedUnit==='oz')return Number(saved);
-  if(pieces>0)return jc246BeefWrapperOz(pieces);
- }
  // A finished dough mass is not a number of wrappers. Preserve archived per-order dough weights until a measured wrapper standard is available.
  if(String(original(sheet,row,3)).trim()==='DD-INTERNAL'&&/SUM\s*\(/i.test(cell.f))return cell.v;
  // Finished dough is now measured in pounds; a pounds value is not a piece denominator.
@@ -13084,7 +13084,7 @@ function jc243BeefOrderAudit(sheet,direct){
   if(wanted===null||b===null||Math.abs(b-wanted)>Math.max(0.00001,Math.abs(wanted)*0.0001))warnings.push('Beef Juicy six-piece reconciliation: '+inputs[0].name+' differs from the live filling batch allocation; review serving linkage');
  }
  const dough=direct.filter(x=>x.code==='DD-INTERNAL');
- if(dough.length!==1||!(Number(dough[0].q)>0))warnings.push('Beef Juicy six-piece reconciliation: one positive dough allocation is required');
+ if(dough.length!==1||dough[0].unit!=='oz'||Math.abs(Number(dough[0].q)-jc246BeefWrapperOz(6))>0.000001||!Number.isFinite(Number(dough[0].q)))warnings.push('Beef Juicy six-piece reconciliation: dough must equal the documented six-wrapper portion standard');
  return warnings;
 }
 function jc244BeefDependencyAudit(nodes){
@@ -13173,7 +13173,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=246;
+const JC_COMPACT_BUILD=247;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
