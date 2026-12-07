@@ -12021,7 +12021,7 @@ function livePrepBreakdown(sheet){
   if(jcSoftTofuIds.has(src.component_id)&&(src.ingredients||[]).some(i=>i.code==='P1228'&&String(cellValue(src,i.r,0)??'').trim()===''))issue(line,'Frying oil quantity is missing; allocation excludes unrecorded oil',src);
   if(!lines.length){issue(line,'Linked master has no usable ingredient lines',src);return;}
   resolved.add(id);
-  groups.push({code:line.code,name:mushroomMaster(src)?.name||src.name,sourceSheet:src,portion:line.q*factor,unit:line.unit,yield:y,depth,lines:lines.map(x=>({...x,q:x.q*ratio}))});
+  groups.push({code:line.code,name:mushroomMaster(src)?.name||src.name,sourceSheet:src,portion:line.q*factor,unit:line.unit,yield:y,depth,ratio,lines:lines.map(x=>({...x,q:x.q*ratio}))});
   for(const child of lines)visit(src,child,ratio,[...path,id],depth+1);
  }
  const orderLines=liveIngredientLines(sheet);const sauceFirst=l=>['DPS-INTERNAL','VGSC-INTERNAL'].includes(l.code)?0:1;
@@ -13047,9 +13047,9 @@ window.JCRecipeAdvanced={
    if([jcCrabBatchId,jcCrabOrderId].includes(sheet.component_id)){for(const [code,name,unit] of [['P1387','Wrapper Wonton','each'],['P1227','Oil Shortening Frying','oz']])if(!direct.some(x=>x.code===code))direct.push({code,name,q:'',unit});}
    const inspect=(src,label)=>{const st=state(src),removed=new Set((st.removed_rows||[]).map(String));for(const r of src.rows||[]){if(!ingredientRow(src,r.r)||removed.has(String(r.r)))continue;const p=productForRow(src,r.r),q=cellValue(src,r.r,0);if(p.name&&(q===''||q==null||!Number.isFinite(Number(q))))warnings.push(label+' / '+p.name+': quantity needs verification');}for(const r of st.added_rows||[]){const p=addedProductLabel(r.cells||{}),q=r.cells?.[0];if(p.name&&(q===''||q==null||!Number.isFinite(Number(q))))warnings.push(label+' / '+p.name+': quantity needs verification');}};
    inspect(sheet,sheet.name);
-   const add=(x,source)=>{if(!/-INTERNAL$/i.test(String(x.code||'')))rows.push({code:x.code||'',name:x.name||'',qty:x.q,unit:x.unit||'',source});};
+   const add=(x,source,prep=null)=>{if(!/-INTERNAL$/i.test(String(x.code||'')))rows.push({code:x.code||'',name:x.name||'',qty:x.q,unit:x.unit||'',source,...(prep?{prep}: {})});};
    direct.forEach(x=>add(x,'Main worksheet'));
-   for(const g of b.groups){g.lines.forEach(x=>add(x,g.name));if(g.yield?.estimated)warnings.push(g.name+': allocation uses a target/estimated production yield');const src=g.sourceSheet||preparedSource(sheet,g.code);if(src)inspect(src,g.name);}
+   for(const [gi,g] of b.groups.entries()){const prep=g.sourceSheet?.component_id==='78a3cdf6-4ef0-535e-a079-40ccc4fcb0e9'&&g.code==='FRRICE-INTERNAL'&&g.ratio>0&&!g.lines.some(x=>/-INTERNAL$/i.test(x.code||''))?{key:'rice-'+gi,code:g.code,portion:g.portion,unit:g.unit,yield:g.yield,ratio:g.ratio}:null;g.lines.forEach(x=>add(x,g.name,prep));if(g.yield?.estimated)warnings.push(g.name+': allocation uses a target/estimated production yield');const src=g.sourceSheet||preparedSource(sheet,g.code);if(src)inspect(src,g.name);}
    for(const x of direct)if(/-INTERNAL$/i.test(x.code||'')&&x.q<=0)warnings.push(x.name+': nonpositive preparation quantity');
    let y=null;try{y=measuredYield(sheet);}catch(e){}
    if(y?.estimated)warnings.push('Selected worksheet uses a target rather than measured output yield');
@@ -13107,7 +13107,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=221;
+const JC_COMPACT_BUILD=222;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -13907,6 +13907,23 @@ function jc217Hide(t){const box=document.getElementById('jc217-suggestions');if(
 function jc217Show(t){const c=jcCostSession(),box=document.getElementById('jc217-suggestions');if(!box)return;c.recipeQuery=t.value;const html=jc217Suggestions(jcCostRecipes(),t.value);box.innerHTML=html;box.hidden=!html;t.setAttribute('aria-expanded',String(!!html));t.removeAttribute('aria-activedescendant');}
 function jc217Key(e){const t=e.target,box=document.getElementById('jc217-suggestions');if(!box)return;if(e.key==='Escape'){e.preventDefault();jc217Hide(t);return;}if(box.hidden&&(e.key==='ArrowDown'||e.key==='ArrowUp'))jc217Show(t);if(box.hidden)return;const items=[...box.querySelectorAll('[data-jc217-recipe]')];let at=items.findIndex(x=>x.getAttribute('aria-selected')==='true');if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(!items.length)return;at=e.key==='ArrowDown'?(at+1)%items.length:(at<=0?items.length-1:at-1);items.forEach((x,i)=>x.setAttribute('aria-selected',String(i===at)));t.setAttribute('aria-activedescendant',items[at].id);items[at].scrollIntoView({block:'nearest'});}else if(e.key==='Enter'&&items.length){e.preventDefault();if(at>=0||items.length===1)jc217Choose(items[Math.max(0,at)].dataset.jc217Recipe);}}
 
+
+function jc222RiceGroups(rows,results,factor){
+ const groups=new Map(),items=[],f=Number(factor)>0?Number(factor):1;
+ rows.forEach((r,i)=>{const p=r.prep;if(!p?.key||p.code!=='FRRICE-INTERNAL'){items.push({index:i});return;}
+ let g=groups.get(p.key);if(!g){g={prep:p,indices:[]};groups.set(p.key,g);items.push({group:g});}g.indices.push(i);});
+ for(const g of groups.values()){
+ const p=g.prep,values=g.indices.map(i=>results[i]),complete=values.every(x=>x&&x.v!==null&&Number.isFinite(x.v));
+ g.total=complete?values.reduce((a,x)=>a+x.v,0):null;
+ g.quantity=jcCostConvert(Number(p.portion)*f,p.unit,'oz',p.code);
+ g.yieldLb=jcCostConvert(Number(p.yield?.q),p.yield?.unit,'lb',p.code);
+ g.batch=g.total!==null&&p.ratio>0?g.total/(p.ratio*f):null;
+ g.unitCost=g.total!==null&&g.quantity>0?g.total/g.quantity:null;
+ g.portion8=g.unitCost!==null?g.unitCost*8:null;
+ }
+ return items;
+}
+
 function jcExistingMobileCost(c,t,ctx,recipes,cats,ui){
  const {select,input,label,btn}=ui,M=v=>v==null?'Not available':jcCM(v),Q=v=>v==null?'—':jcCF(v),P=v=>v==null?'—':v.toFixed(2)+'%';
  const line=(name,value)=>'<div class="jc212-line"><span>'+H(name)+'</span><b>'+H(value)+'</b></div>';
@@ -13938,15 +13955,24 @@ function jcExistingMobileCost(c,t,ctx,recipes,cats,ui){
  const priceType=p=>!p?'Price missing':p.price_type==='invoice'?'Invoice':p.price_type==='market'?'Market reference':/CrunchTime Inventory Review/i.test(p.source||'')?'Inventory valuation':/\bPO\b|purchase order/i.test(p.source||'')?'Purchase order':/catalog|order master/i.test(p.source||'')?'Vendor catalog':'Manual reference';
  const priceAge=p=>{const d=Date.parse(p?.date||'');return !p||!Number.isFinite(d)?'':Date.now()-d>90*86400000?' · Over 90 days old':Date.now()+86400000<d?' · Future date — verify':'';};
  const costCell=(label,main,sub='',cls='')=>'<span class="jc220-cell '+cls+'"><span class="jc220-mobile-label">'+H(label)+'</span><b>'+H(main)+'</b>'+(sub?'<small>'+H(sub)+'</small>':'')+'</span>';
- let rows='<p class="jc220-help">Latest saved purchase prices, source dates and calculated ingredient costs. Select any ingredient to inspect its full source or update its price.</p><div class="jc212-rowhead jc220-rowhead"><span>Ingredient / CT code</span><span>Quantity used</span><span>Saved purchase price</span><span>Unit cost</span><span>Recipe cost</span></div>'+c.rows.map((r,i)=>{
+ const ingredientRow220=(r,i)=>{
  const v=t.rows[i],p=c.prices.get(r.code),q=jcCN(r.qty),factor=jcCN(c.factor),used=q===null?'—':Q(q*(factor>0?factor:1))+' '+r.unit,rate=jcCostUnitPrice(r,c.prices),amount=jcCN(p?.amount),pack=jcCN(p?.pack),buyRate=amount!==null&&pack>0?amount/pack:null;
  const purchase=amount!==null&&pack>0?M(amount)+' / '+Q(pack)+' '+p.unit:'Not available';
  const source=priceType(p)+(p?.date?' · '+p.date:'')+priceAge(p);
  const unit=rate!==null?M(rate)+' / '+r.unit:'—';
  const originalRate=buyRate!==null&&r.unit!==p.unit?M(buyRate)+' / '+p.unit:'';
  const cost=v.v===null?'—':M(v.v);
- return '<details class="jc212-ingredient jc220-ingredient"><summary><span class="jc220-name"><b>'+H(r.name||'Unmapped product')+'</b><small>'+H(r.code||'CT code pending')+' · '+H(r.source||selected.sheet||'')+'</small></span>'+costCell('Quantity used',used)+costCell('Saved purchase price',purchase,source,'jc220-purchase')+costCell('Unit cost',unit,originalRate)+costCell('Recipe cost',cost,v.v===null?v.status:v.estimated?'Estimated conversion':'','jc220-total')+'</summary><div class="jc212-inner">'+line('Source recipe',r.source||selected.sheet||'')+line('Usable recovery',p?String(p.usable)+'%':'Not available')+'<p>'+H(v.status)+'</p><p>'+H(p?.source||'No purchase source')+'</p>'+(v.conversionSource?'<p>'+H(v.conversionSource)+'</p>':'')+(r.code?'<button type="button" class="jcc-btn" data-cost-action="price-row" data-cost-row="'+i+'">'+(owner()?'Edit product price':'View product price')+'</button>':'')+'</div></details>';}).join('');
- out+='<details class="jc212-panel jc212-disclosure jc220-ingredients" open><summary>Ingredients ('+c.rows.length+')</summary><div class="jc212-inner">'+rows+'</div></details>';
+ return '<details class="jc212-ingredient jc220-ingredient"><summary><span class="jc220-name"><b>'+H(r.name||'Unmapped product')+'</b><small>'+H(r.code||'CT code pending')+' · '+H(r.source||selected.sheet||'')+'</small></span>'+costCell('Quantity used',used)+costCell('Saved purchase price',purchase,source,'jc220-purchase')+costCell('Unit cost',unit,originalRate)+costCell('Recipe cost',cost,v.v===null?v.status:v.estimated?'Estimated conversion':'','jc220-total')+'</summary><div class="jc212-inner">'+line('Source recipe',r.source||selected.sheet||'')+line('Usable recovery',p?String(p.usable)+'%':'Not available')+'<p>'+H(v.status)+'</p><p>'+H(p?.source||'No purchase source')+'</p>'+(v.conversionSource?'<p>'+H(v.conversionSource)+'</p>':'')+(r.code?'<button type="button" class="jcc-btn" data-cost-action="price-row" data-cost-row="'+i+'">'+(owner()?'Edit product price':'View product price')+'</button>':'')+'</div></details>';};
+ const displayItems=jc222RiceGroups(c.rows,t.rows,c.factor);
+ const riceRow=g=>{
+ const p=g.prep,quantity=g.quantity!==null?Q(g.quantity)+' oz':Q(Number(p.portion)*(Number(c.factor)>0?Number(c.factor):1))+' '+p.unit;
+ const batch=g.batch!==null&&g.yieldLb>0?M(g.batch)+' / '+Q(g.yieldLb)+' lb':'Not available';
+ const portion=g.portion8!==null?M(g.portion8)+' / 8 oz':'—';
+ const estimated=p.yield?.estimated?'Target cooked yield':'Measured cooked yield';
+ return '<details class="jc212-ingredient jc220-ingredient jc222-rice"><summary><span class="jc220-name"><b>Steamed Rice (Cooked)</b><small>FRRICE-INTERNAL · '+H(estimated)+'</small></span>'+costCell('Quantity used',quantity)+costCell('Production cost',batch,'Calculated from linked ingredients','jc220-purchase')+costCell('Cost per portion',portion)+costCell('Recipe cost',g.total===null?'—':M(g.total),g.total===null?'Incomplete ingredient cost':'','jc220-total')+'</summary><div class="jc212-inner">'+line('Cooked batch yield',g.yieldLb>0?Q(g.yieldLb)+' lb':'Not available')+line('8 oz portion equivalents',g.yieldLb>0?Q(g.yieldLb*2):'Not available')+line('Calculated batch cost',M(g.batch))+line('Planning reference — $9.000 / 28 lb','$0.161 / 8 oz')+'<div class="jc222-components">'+g.indices.map(i=>ingredientRow220(c.rows[i],i)).join('')+'</div></div></details>';
+ };
+ let rows='<p class="jc220-help">Latest saved purchase prices and calculated ingredient costs. Prepared rice shows the cooked portion subtotal; expand it to inspect the underlying ingredients.</p><div class="jc212-rowhead jc220-rowhead"><span>Ingredient / CT code</span><span>Quantity used</span><span>Purchase / batch price</span><span>Unit / portion cost</span><span>Recipe cost</span></div>'+displayItems.map(x=>x.group?riceRow(x.group):ingredientRow220(c.rows[x.index],x.index)).join('');
+ out+='<details class="jc212-panel jc212-disclosure jc220-ingredients" open><summary>Ingredients ('+displayItems.length+')</summary><div class="jc212-inner">'+rows+'</div></details>';
 
  return out;
 }
@@ -15254,4 +15280,5 @@ body.jc-cost-route #jcCoreApp .jc220-rowhead,body.jc-cost-route #jcCoreApp .jc22
  #jcCoreApp .jc220-mobile-label{display:block;font-size:10px;text-transform:uppercase;color:#62746a;margin-bottom:4px}
 }
 </style>
+<style id="jcCostRice222">#jcCoreApp .jc222-rice>summary{background:#f5f8f5}#jcCoreApp .jc222-components{border-left:2px solid #c6d9cc;padding-left:12px;margin-top:10px}#jcCoreApp .jc222-rice>summary .jc220-name b:after{content:' ▸';font-size:11px;color:#62746a}</style>
 </body></html>
