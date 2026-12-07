@@ -13786,8 +13786,12 @@ function jcCostYield(sheet,d){const id=sheet?.component_id;
 function jc234PriceForRow(r,prices){
  const p=prices.get(r.code);
  if(r.code!=='P1658'||!p||!['each','bunch','bunches'].includes(jcCostUnit(p.unit))||!Object.hasOwn(jcCostMass,jcCostUnit(r.unit)))return p;
- if(!(jcCN(p.amount)>=0)||!(jcCN(p.pack)>0)||!(jcCN(p.usable)>0&&jcCN(p.usable)<=100)||!String(p.source||'').trim())return p;
- return {...p,amount:'2.00',pack:'1',unit:'lb',date:'2026-12-07',price_type:'market',referenceFallback:true,source:'Temporary conservative $2.00/lb retail market costing estimate, checked 2026-12-07; FRESH by Brookshire\'s celery $0.99/lb and Dick\'s Fresh Market $2.49/1 lb bunch. Not a Jeng Chi invoice. Original count price preserved: '+p.amount+' / '+p.pack+' '+p.unit+' ('+p.date+'). Reference: https://www.freshbybrookshires.com/sm/pickup/rsid/803/categories/produce/vegetables-id-C201098 ; https://shop.dicksmarket.com/store/dicks-fresh-market/products/3065915-celery-bunch-per-lb'};
+ const a=jcCN(p.amount),b=jcCN(p.pack),u=jcCN(p.usable);
+ if(a===null||a<0||!(b>0)||!(u>0&&u<=100)||!String(p.source||'').trim())return p;
+ // Planning conversion only: a reference 1 lb per bunch, never a measured Jeng Chi package.
+ // Retain the centralized invoice count price and derive the estimate from it on every calculation.
+ const referenceLbPerBunch=1;
+ return {...p,amount:String(a),pack:String(b*referenceLbPerBunch),unit:'lb',price_type:'market',referenceFallback:true,source:'Invoice-based planning estimate: '+p.amount+' / '+p.pack+' '+p.unit+'; assumed 1 lb per bunch (reference only, actual supplier weight not measured). '+p.source+'; reference: https://www.howmuchisin.com/produce_converters/celery'};
 }
 function jc239AllocateRecovery(r,prices,factor=1){
  const k=r.recovery,p=prices.get(r.code),a=jcCN(p?.amount),b=jcCN(p?.pack),q=jcCN(r.qty);
@@ -13797,7 +13801,7 @@ function jc239AllocateRecovery(r,prices,factor=1){
  if(full===null||used===null)return {v:null,status:'Recovery requires compatible weight units'};
  const original=full*a/b,grease=original*k.greaseLb/k.inputLb,meat=original-grease;
  if(!Number.isFinite(grease)||grease<0||meat< -1e-9||(k.meatLb===0&&meat>1e-9))return {v:null,status:'Recovery valuation cannot reconcile retained beef; revise allocation'};
- return {v:grease*used/k.inputLb,estimated:!!k.estimated||p.price_type!=='invoice',status:'Automatic weight allocation',conversionSource:'Purchased beef allocated by usable weight: trimming '+jcCM(grease)+'; retained beef '+jcCM(meat)+'; assumes recovered trim weight equals finished output and no extra loss.',original,grease,meat};
+ return {v:grease*used/k.inputLb,estimated:true,status:'Standard weight allocation (unmeasured loss)',conversionSource:'Purchased beef allocated by usable weight: trimming '+jcCM(grease)+'; retained beef '+jcCM(meat)+'; assumes recovered trim weight equals finished output and no extra loss.',original,grease,meat};
 }
 function jcCostLine(r,prices,factor){if(r.recovery)return jc239AllocateRecovery(r,prices,factor);const q=jcCN(r.qty),p=jc234PriceForRow(r,prices),a=jcCN(p?.amount),b=jcCN(p?.pack),u=jcCN(p?.usable);
  if(!r.code||!r.name||q===null||q<0||!r.unit)return {v:null,status:r.code==='P1227'?'Enter measured frying oil consumption':'Incomplete ingredient'};
@@ -13809,7 +13813,7 @@ function jcCostLine(r,prices,factor){if(r.recovery)return jc239AllocateRecovery(
 function jcCostTotals(c){const f=jcCN(c.factor),y=jcCN(c.yield),p=jcCN(c.selling),target=jcCN(c.target),valid=f>0&&f<=100000;
  const rows=c.rows.map(r=>jcCostLine(r,c.prices,valid?f:1)),missing=rows.filter(x=>x.v===null).length,subtotal=rows.reduce((a,x)=>a+(x.v??0),0);
  const hierarchy=jc226CostTree(c.rows,rows,c.preparations,valid?f:1),reconciled=hierarchy.complete&&Math.abs(hierarchy.known-subtotal)<=1e-8*Math.max(1,Math.abs(subtotal));
- const unresolved=c.warnings.some(w=>!/uses a target|uses the current production volume basis|Enter the finished output quantity/i.test(w));
+ const unresolved=c.warnings.some(w=>!/uses a target|uses the current production volume basis|Enter the finished output quantity|^Estimated production target:|^Estimated dough basis:/i.test(w));
  const output=valid&&y>0?f*y:null,totalComplete=valid&&c.rows.length>0&&!missing&&!unresolved&&!c.error&&reconciled,complete=totalComplete&&output!==null&&!!c.unit.trim(),per=complete?subtotal/output:null,estimated=rows.some(r=>r.estimated)||c.rows.some(r=>c.prices.get(r.code)?.price_type!=='invoice')||c.warnings.some(w=>/target|estimated/i.test(w));
  return {rows,missing,subtotal,output,totalComplete,complete,estimated,per,percent:per!==null&&p>0?per/p*100:null,suggested:per!==null&&target>0&&target<=100?Math.ceil(per/(target/100)*100)/100:null,margin:per!==null&&p>0?p-per:null};
 }
@@ -13946,13 +13950,15 @@ function jcCostQuality(c,t,now=Date.now()){
   if(r.code==='P1242')add('amber',n,'Verify purchased versus trimmed weight; actual trim recovery has not been measured.');
   if(p&&Number(r.qty)>0){
    if(/PACKAGE REVIEW|confirm vendor case configuration/i.test(p.source||''))add('red',n,'Purchase package specification is disputed; review source before relying on cost.');
-   if(p.price_type==='market')add('amber',n,'Market reference, not an actual Jeng Chi purchase price.');
+   if(p.referenceFallback)add('amber',n,'Invoice price verified per bunch; 1 lb reference bunch weight is an estimate, not a supplier measurement.');
+   else if(p.price_type==='market')add('amber',n,'Market reference, not an actual Jeng Chi purchase price.');
    else if(p.price_type==='manual')add('amber',n,'Purchase order, catalog or manual reference; verify against recent supplier invoice.');
    const date=Date.parse(p.date||p.price_date||'');if(!Number.isFinite(date))add('amber',n,'Purchase price date unavailable.');
    else if(now-date>90*86400000)add('amber',n,'Price record more than 90 days old; verify against recent purchasing records.');
    else if(date>now+86400000)add('amber',n,'Price record is future-dated; verify source date.');
   }
-  if(v?.estimated)add('amber',n,'Weight/volume conversion uses a reference estimate.');
+  if(r.recovery)add('amber',n,'Standard joint-cost allocation; retained meat and trimming weights and additional loss have not been independently measured.');
+  else if(v?.estimated&&!p?.referenceFallback)add('amber',n,'Weight/volume conversion uses a reference estimate.');
  }
  for(const w of c.warnings||[])add(/uses a target|uses the current production volume basis|estimated/i.test(w)?'amber':'red','Recipe dependency',w);
  if(t.estimated&&!flags.length)add('amber','Cost basis','Reference price or estimated production basis.');
