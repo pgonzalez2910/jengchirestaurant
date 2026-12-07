@@ -6320,7 +6320,7 @@ function indexLibrary(){
    const na=/^\d+/.exec(a),nb=/^\d+/.exec(b);const ka=a.includes(' - ')?0:1,kb=b.includes(' - ')?0:1;
    return ka-kb||(+(na?.[0]||0))-(+(nb?.[0]||0))||a.localeCompare(b);
  });
- sheetsForFile=new Map(files.map(f=>[f,lib.sheets.filter(s=>s.file===f).sort((a,b)=>a.order-b.order)]));
+ sheetsForFile=new Map(files.map(f=>[f,[]]));for(const sheet of lib.sheets)sheetsForFile.get(sheet.file).push(sheet);for(const list of sheetsForFile.values())list.sort((a,b)=>a.order-b.order);
  idToSheets=new Map();byName=new Map();byCode=new Map();
  for(const s of lib.sheets){
    if(!idToSheets.has(s.component_id))idToSheets.set(s.component_id,[]);
@@ -6556,8 +6556,7 @@ function jcSnapshotMatches(row,m){
 }
 async function jcFetchSnapshotRows(key){
  const columns='id,component_id,workbook_name,worksheet_name,worksheet_order,source_sha256,updated_at';
- const cached=jcSnapshotMemory?.key===key?jcSnapshotMemory.rows:await jcSnapshotStore('get',key);
- const previous=new Map((Array.isArray(cached)?cached:[]).map(row=>[row.id,row]));
+ const cacheRead=jcSnapshotMemory?.key===key?Promise.resolve(jcSnapshotMemory.rows):jcSnapshotStore('get',key);
  const manifest=[];
  for(let offset=0;;offset+=500){
   const res=await client.from('jc_recipe_library_locations').select(columns).order('id').range(offset,offset+499);
@@ -6565,12 +6564,14 @@ async function jcFetchSnapshotRows(key){
   const rows=res.data||[];manifest.push(...rows);if(rows.length<500)break;
  }
  if(key!==jcSnapshotKey())throw Error('Recipe session changed during synchronization');
+ const cached=await cacheRead;const previous=new Map((Array.isArray(cached)?cached:[]).map(row=>[row.id,row]));if(key!==jcSnapshotKey())throw Error('Recipe session changed during synchronization');
  if(new Set(manifest.map(m=>m.id)).size!==manifest.length)throw Error('Recipe index changed during synchronization; refresh to retry.');
  const missing=manifest.filter(m=>!jcSnapshotMatches(previous.get(m.id),m)),fresh=new Map();
  const chunks=[];for(let i=0;i<missing.length;i+=50)chunks.push(missing.slice(i,i+50));
+ const progress=()=>window.JCRecipeCore?.syncProgress?.('Checking '+(manifest.length-missing.length+fresh.size)+' of '+manifest.length+' worksheets…');progress();
  for(let i=0;i<chunks.length;i+=4){
   const pages=await Promise.all(chunks.slice(i,i+4).map(chunk=>client.from('jc_recipe_library_locations').select(columns+',snapshot').in('id',chunk.map(m=>m.id))));
-  for(const page of pages){if(page.error)throw page.error;for(const row of page.data||[])fresh.set(row.id,row);}
+  for(const page of pages){if(page.error)throw page.error;for(const row of page.data||[])fresh.set(row.id,row);}progress();
   if(key!==jcSnapshotKey())throw Error('Recipe session changed during synchronization');
  }
  const rows=manifest.map(m=>fresh.get(m.id)||previous.get(m.id));
@@ -13107,7 +13108,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=222;
+const JC_COMPACT_BUILD=223;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -13116,12 +13117,12 @@ const root=$('jcCoreApp');
 if(!root){console.warn('[Jeng Chi] RecipeOS root unavailable');return;}
 
 // Remember navigation per authenticated user and browser tab, not recipe content.
-const jcRefreshViews=new Set(['menu','workbook','detail','overview','recipes','masters','production','products','quality','reports','activity','archive']);
+const jcRefreshViews=new Set(['menu','costing','workbook','detail','overview','recipes','masters','production','products','quality','reports','activity','archive']);
 let jcResumeUser=null,jcResumeScroll=null,jcResumeRoute=null,jcResumeReady=false;
 function jcResumeKey(id){return 'jc-recipeos-location-v1:'+id;}
 function jcLocationSnapshot(){
  const ctx=state.view==='workbook'?workbookContext(recipeById(state.selectedId)):null;
- return {view:jcRefreshViews.has(state.view)?state.view:'detail',category:state.menuCategory,recipe:state.selectedId,sheet:ctx?.active?.id||state.wbSheet||null,detailTab:state.detailTab,menuSearch:state.menuSearch,individualRice:jcIsIndividual(recipeById(state.selectedId))&&jcIndividualRice.get(state.selectedId)===true};
+ return {view:jcRefreshViews.has(state.view)?state.view:'detail',category:state.menuCategory,recipe:state.view==='costing'?jcCostSession().recipe:state.selectedId,sheet:state.view==='costing'?jcCostSession().sheet:ctx?.active?.id||state.wbSheet||null,detailTab:state.detailTab,menuSearch:state.menuSearch,individualRice:jcIsIndividual(recipeById(state.selectedId))&&jcIndividualRice.get(state.selectedId)===true};
 }
 function jcRouteKey(x){return JSON.stringify([x.view,x.category,x.recipe,x.sheet]);}
 function jcScrollSnapshot(){
@@ -13146,7 +13147,7 @@ function jcRestoreLocation(){
   if(typeof saved.menuSearch==='string')state.menuSearch=saved.menuSearch.slice(0,250);
   const recipe=recipeById(saved.recipe);
   if(['workbook','detail','production'].includes(saved.view)&&!recipe){state.view='menu';state.selectedId=null;state.wbSheet=null;return;}
-  state.view=saved.view;state.selectedId=recipe?.id||null;if(jcIndividualCanRice(recipe))jcIndividualRice.set(recipe.id,saved.individualRice===true);
+  state.view=saved.view;state.selectedId=recipe?.id||null;if(state.view==='costing'&&recipe){const cc=jcCostSession();cc.recipe=recipe.id;cc.sheet=typeof saved.sheet==='string'?saved.sheet:'';cc.browseCategory=jc217Cat(recipe);cc.browseGroup=jc217Group(recipe);}if(jcIndividualCanRice(recipe))jcIndividualRice.set(recipe.id,saved.individualRice===true);
   state.detailTab=['ingredients','relationships','source','history'].includes(saved.detailTab)?saved.detailTab:'ingredients';
   state.wbSheet=null;
   if(state.view==='workbook'){
@@ -13262,13 +13263,14 @@ for(const s of sourceSheets()){
 cache.masterCandidates=[...groups.values()].filter(c=>!names.has(c.key)&&(c.files.size>1||/\b(sauce|broth|stock|dough|jelly|filling|oil|juice|prep|powder|paste|syrup|trim|noodles|noodle)\b/i.test(c.name))).map(c=>({...c,filesCount:c.files.size,variants:c.signatures.size,files:[...c.files]})).sort((a,b)=>b.filesCount-a.filesCount||a.name.localeCompare(b.name));
 cache.sourceProducts=[...products.values()].sort((a,b)=>a.name.localeCompare(b.name));}
 function toast(message,error=false){state.alert=message;state.alertError=error;const n=$('jeToast');if(n){n.textContent=message;n.className='je-toast'+(error?' error':'');n.hidden=false;}clearTimeout(toast.t);toast.t=setTimeout(()=>{if($('jeToast'))$('jeToast').hidden=true},6400);}
-let jcFullDataReady=false,jcFullDataError='',jcStartupPending=null;
+let jcFullDataReady=false,jcFullDataError='',jcStartupPending=null,jc223Progress='Loading recipe worksheets…';
+function jc223SyncProgress(message){jc223Progress=message;const el=document.getElementById('jc223-sync-status');if(el)el.textContent=message;}
 async function refresh(){
  if(!user())return;
  if(jcStartupPending)return jcStartupPending;
  const uid=user().id;
  const work=(async()=>{
- state.loading=true;jcFullDataReady=false;jcFullDataError='';
+ state.loading=true;jcFullDataReady=false;jcFullDataError='';jc223Progress='Loading recipe worksheets…';
  try{
  const c=client();
  // Download protected recipe data concurrently; the lightweight menu does not wait for snapshots.
@@ -13287,11 +13289,12 @@ async function refresh(){
  state.authReady=true;
  // Restore ordinary menu routes early. Source-dependent catering or workbook routes wait for the full index.
  let saved=null;try{saved=JSON.parse(sessionStorage.getItem(jcResumeKey(uid))||'null');}catch(e){}
- if(state.view==='menu'&&(!saved||saved.view==='menu'&&!JC_IND_CATS.includes(saved.category))){jcRestoreLocation();render();}
+ if(state.view==='menu'&&(!saved||saved.view==='costing'||saved.view==='menu'&&!JC_IND_CATS.includes(saved.category)))jcRestoreLocation();
+ if(state.view==='menu'||state.view==='costing')render();
  const results=await full;
  if(user()?.id!==uid)return;
  const failed=results.find(x=>x.status==='rejected');if(failed)throw failed.reason;
- jcFullDataReady=true;collectCandidates();jcRestoreLocation();render();
+ jcFullDataReady=true;jcRestoreLocation();if(state.view==='costing'){const cc=jcCostSession();if(cc.mode==='existing'&&cc.recipe)jcCostLoad(cc);render();const collect=()=>{if(user()?.id===uid&&jcFullDataReady)collectCandidates();};if(typeof requestIdleCallback==='function')requestIdleCallback(collect,{timeout:1500});else setTimeout(collect,0);}else{collectCandidates();render();}
  }catch(e){if(user()?.id!==uid)return;jcFullDataError=e.message||String(e);state.authReady=true;render();toast('Unable to load RecipeOS: '+jcFullDataError,true);}
  finally{state.loading=false;}
  })();
@@ -13847,7 +13850,7 @@ function jcCostBatchStats(c){
  const orders=pack!==null&&t.output!==null?Math.floor(t.output/pack):null;
  return {t,orders,pack,orderLabel:bag?'Sellable bags':'Sellable orders',orderCost:pack!==null&&t.per!==null?t.per*pack:null,revenue:orders!==null&&p>0?orders*p:null,contribution:orders!==null&&p>0&&t.totalComplete?orders*p-t.subtotal:null};
 }
-function jcCostLoad(c){jcCostClear(c);const z=jcCostCtx(c);if(!z?.x?.main){c.error='Select a recipe with a resolved worksheet.';return;}const {r,x}=z,active=x.sheets.find(a=>a.id===c.sheet)||x.main;c.sheet=active.id;c.name=jcMenuName(r)+' / '+String(active.sheet||active.name||'');
+function jcCostLoad(c){jcCostClear(c);if(!jcFullDataReady)return;const z=jcCostCtx(c);if(!z?.x?.main){c.error='Select a recipe with a resolved worksheet.';return;}const {r,x}=z,active=x.sheets.find(a=>a.id===c.sheet)||x.main;c.sheet=active.id;c.name=jcMenuName(r)+' / '+String(active.sheet||active.name||'');
  try{let d;
  if(x.soupBatch&&active.soupOz){const api=window.JCRecipeAdvanced,info=api.soupBatchVolume(x.soupBatch);d={rows:jcSoupScaleLines(api.soupEditableLines(x.soupBatch),active.soupOz,active.soupFraction?info.target:info.basis,!!active.soupFraction).map(a=>({code:a.code,name:a.name,qty:a.q,unit:a.unit,source:'Soup worksheet'})),warnings:['Soup preparation costing requires validation of prepared ingredient prices.'],yield:{q:active.soupFraction?active.soupOz/32:active.soupOz,unit:active.soupFraction?'qt':'fl oz'}};}
  else{const protectedId=x.main&&(x.nativeSheetCount??x.sheets.length)>1&&r.id!=='35a336bd-a97e-466d-b6a8-45d1ce39cb9f'&&r.menu_category!=='Buns'&&(/dumpling|bun|wonton|pot sticker/i.test(r.menu_category||'')||/dumpling/i.test(r.department||''))?x.main.id:null;d=window.JCRecipeAdvanced.costSnapshot(active,x.main.id,protectedId);}
@@ -13978,7 +13981,7 @@ function jcExistingMobileCost(c,t,ctx,recipes,cats,ui){
 }
 function jcCostPage(){
  
- const c=jcCostSession();if(!c.priceLoaded&&!c.priceLoading)Promise.resolve().then(()=>jcCostLoadPrices(c));if(!c.toastLoaded&&!c.toastLoading)Promise.resolve().then(()=>jcToastLoad(c));const t=jcCostTotals(c),products=jcCostProducts(),recipes=jcCostRecipes(),cats=[...new Set(recipes.map(jcMenuCategory).filter(Boolean))].sort(),ctx=c.mode==='existing'?jcCostCtx(c):null;
+ const c=jcCostSession();if(!c.priceLoaded&&!c.priceLoading)Promise.resolve().then(()=>jcCostLoadPrices(c));if(!c.toastLoaded&&!c.toastLoading)Promise.resolve().then(()=>jcToastLoad(c));const t=jcCostTotals(c),products=jcCostProducts(),recipes=jcCostRecipes(),cats=[...new Set(recipes.map(jcMenuCategory).filter(Boolean))].sort(),ctx=c.mode==='existing'&&jcFullDataReady?jcCostCtx(c):null;
  const select=(field,options,val,extra='')=>'<select data-cost-field="'+field+'" '+extra+'>'+options.map(([v,n])=>'<option value="'+H(v)+'"'+(String(v)===String(val)?' selected':'')+'>'+H(n)+'</option>').join('')+'</select>';
  const input=(field,val,placeholder='',type='text',extra='')=>'<input data-cost-field="'+field+'" type="'+type+'" value="'+H(val)+'" placeholder="'+H(placeholder)+'" '+extra+'>';
  const label=(name,html)=>'<label><span>'+H(name)+'</span>'+html+'</label>';
@@ -13988,6 +13991,7 @@ function jcCostPage(){
  const css='<style>.jcc{--ink:#192e39;--green:#2a604b;--line:#e2e8e5;--muted:#6c7c83;max-width:1550px;margin:0 auto;color:var(--ink);font-size:13px;padding:24px 24px 42px}.jcc *{box-sizing:border-box}.jcc h1{font-size:29px;letter-spacing:-.8px;margin:5px 0 7px;font-weight:750}.jcc h2{font-size:17px;margin:0;font-weight:700}.jcc p{margin:0;line-height:1.5;color:var(--muted)}.jcc-kicker{color:var(--green);font-size:10px;letter-spacing:2px;font-weight:800}.jcc-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:23px}.jcc-tabs{display:flex;gap:24px;border-bottom:1px solid var(--line);margin-bottom:20px;overflow:auto}.jcc-tabs button{border:0;background:transparent;padding:13px 2px;color:var(--muted);font-weight:650;white-space:nowrap;border-bottom:3px solid transparent;cursor:pointer}.jcc-tabs button.active{color:var(--green);border-bottom-color:var(--green)}.jcc-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}.jcc-kpi,.jcc-panel{background:#fff;border:1px solid var(--line);border-radius:8px}.jcc-kpi{padding:16px 18px}.jcc-kpi small{font-size:11px;color:var(--muted);display:block;font-weight:650}.jcc-kpi strong{font-size:26px;letter-spacing:-.7px;display:block;margin:8px 0;font-variant-numeric:tabular-nums}.jcc-kpi span{color:var(--muted);font-size:11px}.jcc-panel{margin-bottom:16px;overflow:hidden}.jcc-panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line)}.jcc-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;padding:18px}.jcc label{display:flex;flex-direction:column;gap:5px;min-width:0}.jcc label span{font-size:11px;font-weight:700;color:#50616b}.jcc input,.jcc select{font:inherit;background:white;border:1px solid #d4deda;border-radius:5px;min-width:0;padding:9px 10px;color:var(--ink);width:100%}.jcc-picker{position:relative;min-width:210px}.jcc-suggestions{position:absolute;left:0;right:0;top:calc(100% + 4px);min-width:280px;max-height:310px;overflow:auto;z-index:110;background:#fff;border:1px solid #d4deda;border-radius:6px;box-shadow:0 10px 26px #172e3d22}.jcc-suggestions[hidden]{display:none}.jcc-suggestions button{width:100%;display:flex;align-items:center;justify-content:space-between;text-align:left;gap:10px;padding:9px 12px;background:#fff;border:0;border-bottom:1px solid #eef1ef;color:#192e39;cursor:pointer}.jcc-suggestions button:hover,.jcc-suggestions button[aria-selected=true]{background:#edf5ef}.jcc-suggestions button small{display:block;color:#6c7c83;font-size:11px;margin-top:3px}.jcc-match-price{color:#28664c;font-size:10px;white-space:nowrap}.jcc-no-match{padding:12px;color:#6c7c83}.jcc-panel:has(.jcc-picker){overflow:visible}.jcc-scroll:has(.jcc-picker){min-height:340px}.jcc input:focus,.jcc select:focus{outline:2px solid #9bc1ad;outline-offset:1px}.jcc-btn{border:1px solid #d4deda;border-radius:5px;background:white;color:var(--ink);font-size:12px;font-weight:650;padding:9px 13px;cursor:pointer;white-space:nowrap}.jcc-btn.primary{background:#285d49;color:white;border-color:#285d49}.jcc-scroll{overflow:auto}.jcc table{border-collapse:collapse;width:100%;font-size:12px;min-width:780px}.jcc th{background:#f3f6f5;text-align:left;font-size:10px;letter-spacing:.55px;text-transform:uppercase;color:#51616a;padding:12px 13px;border-bottom:1px solid #dce5e1}.jcc td{border-bottom:1px solid #eef1ef;padding:10px 13px;vertical-align:middle}.jcc td.num{text-align:right;font-variant-numeric:tabular-nums}.jcc td small{display:block;color:var(--muted);font-size:10px;margin-top:4px}.jcc .pending{color:#9b591e;font-size:11px;font-weight:600}.jcc .ready{color:#28664c;font-size:11px;font-weight:600}.jcc-warning{padding:12px 16px;background:#fffaf0;border:1px solid #eaddc4;border-radius:6px;color:#74511d;font-size:12px;margin-bottom:15px;line-height:1.5}.jcc-footer{padding:12px 18px;color:var(--muted);font-size:11px}.jcc-ghost{padding:36px;text-align:center;color:var(--muted)}.jcc-pill{font-size:10px;letter-spacing:.4px;border:1px solid #d5ded9;border-radius:4px;padding:5px 8px;color:#607068;white-space:nowrap;font-weight:700}.jcc-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}@media(max-width:900px){.jcc{padding:14px}.jcc-kpis,.jcc-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}</style>';
  let html=css+'<section class="jcc '+(c.mode==='existing'?'jcc-existing':'')+'"><header class="jcc-head"><div><div class="jcc-kicker">JENG CHI · EXECUTIVE OPERATIONS</div><h1>Recipe Calculator 360</h1><p>'+ (c.mode==='existing'?'Food cost &amp; selling margin':'Recipe costing, production economics and controlled price scenarios.')+'</p></div><div class="jcc-actions"><span class="jcc-pill">RECIPE COSTING</span><span class="jcc-pill">COMPACT '+JC_COMPACT_BUILD+'</span>'+ (c.mode==='new'?btn('export','Export costing','fa-file-excel',true)+' '+btn('audit-costing','Audit recipe costing','fa-clipboard-check'):'')+'</div></header><nav class="jcc-tabs">'+[['existing','Existing recipe'],['new','Recipe development'],['catering','Catering food cost'],['prices','Product cost master']].map(([m,n])=>'<button class="'+(c.mode===m?'active':'')+'" data-cost-action="mode-'+m+'">'+H(n)+'</button>').join('')+'</nav>'+(c.mode==='existing'?'':'<div class="jcc-warning"><strong>Scenario workspace.</strong> The protected product cost register loads invoice and market reference prices automatically. Management can update documented package costs. Missing costs remain unresolved; recipe quantities are not changed.</div>');
  if(c.priceError)html+='<div class="jcc-warning">'+H(c.priceError)+'</div>';if(c.priceLoading)html+='<div class="jcc-footer">Loading product cost register…</div>';
+ if(!jcFullDataReady){const chosen=recipes.find(r=>r.id===c.recipe);const pending='<section class="jc212-panel" aria-live="polite"><div class="jc223-sync"><i class="fa-solid '+(jcFullDataError?'fa-triangle-exclamation':'fa-circle-notch fa-spin')+'" aria-hidden="true"></i><div><b>'+H(jcFullDataError?'Recipe synchronization failed':chosen?'Loading '+jcMenuName(chosen):'Recipe data is synchronizing')+'</b><p id="jc223-sync-status">'+H(jcFullDataError?'Retry to refresh the source data.':jc223Progress)+'</p><small>Prices and margins appear only after source verification.</small></div></div>'+(jcFullDataError?btn('retry-sync','Retry synchronization','fa-rotate'): '')+'</section>';return html+(c.mode==='existing'?jc217Picker(c,recipes):'')+pending+'</section>';}
  if(c.mode==='existing')return html+jcExistingMobileCost(c,t,ctx,recipes,cats,{select,input,label,btn})+'</section>';
  if(c.mode==='catering'){const offers=c.toastPrices.filter(p=>/^(catering|package )|assortment unconfirmed/i.test(p.sale_unit||'')),offer=offers.find(p=>p.item_name===c.caterOffer),price=offer?Number(offer.selling_price):null;html+='<section class="jcc-panel"><div class="jcc-panel-head"><h2>Catering selling price scenario</h2><span class="jcc-pill">MANUAL COST INPUT</span></div><div class="jcc-controls">'+label('Catering offering',select('caterOffer',[['','Select catering offering…'],...offers.map(p=>[p.item_name,p.item_name+' — '+jcCM(Number(p.selling_price))])],c.caterOffer))+metric('Toast selling price',jcCM(price??NaN),offer?.sale_unit||'Select an offering')+label('Total ingredients per offering ($)',input('caterFood',c.caterFood,'Enter calculated cost of selected package or tray','number','min="0" step="0.001"'))+'</div><div class="jcc-footer">Enter the ingredient cost for the actual selected package, tray or piece count. Group A/B pan sizes and conditional package choices are not automatically costed. Do not use a regular portion cost as a catering total.</div></section>';return html+foodPanel(price,c.caterFood,'catering offering',true,true)+'</section>';}
  if(c.mode==='prices'){
@@ -14028,6 +14032,7 @@ function jcCostChange(t){const c=jcCostSession(),f=t.dataset.costField,v=t.value
  render();
 }
 async function jcCostAction(a,row){if(['saveprice','clearprice'].includes(a)&&!owner()){toast('Administrator access required to save prices.',true);return;}const c=jcCostSession(),i=Number(row);
+ if(a==='retry-sync'){if(!jcStartupPending)void refresh();return;}
  if(a==='mode-catering'){c.mode='catering';c.returnMode='catering';render();return;}
  if(a==='mode-existing'||a==='mode-new'){const m=a.slice(5);if(c.mode!==m){if(c.mode==='prices'&&c.returnMode===m)c.mode=m;else{if(c.rows.length&&!confirm('Switch workspace and clear the current ingredient scenario?'))return;c.mode=m;jcCostClear(c);c.recipe='';c.sheet='';c.name='';}c.returnMode=m;}render();return;}
  if(a==='mode-prices'||a==='price-row'){if(a==='price-row'&&!c.rows[i]?.code)return;if(c.mode!=='prices')c.returnMode=c.mode;if(a==='price-row')c.priceCode=c.rows[i].code;c.mode='prices';c.priceDraft=null;render();return;}
@@ -14104,7 +14109,7 @@ function heading(kicker,title,desc,actions=''){return `<div class="je-heading"><
 function btn(label,icon,action,cls='secondary'){return `<button type="button" class="je-button ${cls}" ${action}><i class="fa-solid ${icon}"></i>${H(label)}</button>`;}
 function metric(label,value,sub,icon,color='green'){return `<div class="je-metric ${color}"><div class="label"><span>${H(label)}</span><i class="fa-solid ${icon}"></i></div><strong>${H(value)}</strong><div class="sub">${H(sub)}</div></div>`;}
 function body(){if(!state.authReady)return '<div class="je-loading"><i class="fa-solid fa-circle-notch fa-spin"></i>Connecting to protected recipe library…</div>';
-if(user()&&!jcFullDataReady&&state.view!=='menu')return '<div class="je-loading"><i class="fa-solid '+(jcFullDataError?'fa-triangle-exclamation':'fa-circle-notch fa-spin')+'"></i>'+H(jcFullDataError?'Recipe library could not synchronize. Refresh to retry.':'Synchronizing protected recipe worksheets…')+'</div>';
+if(user()&&!jcFullDataReady&&state.view!=='menu'&&state.view!=='costing')return '<div class="je-loading"><i class="fa-solid '+(jcFullDataError?'fa-triangle-exclamation':'fa-circle-notch fa-spin')+'"></i>'+H(jcFullDataError?'Recipe library could not synchronize. Refresh to retry.':'Synchronizing protected recipe worksheets…')+'</div>';
 if(state.view==='costing')return jcCostPage();if(state.view==='menu')return menuPage();if(state.view==='overview')return overview();if(state.view==='recipes')return recipesPage();if(state.view==='masters')return mastersPage();if(state.view==='production')return productionPage();if(state.view==='products')return productsPage();if(state.view==='quality')return qualityPage();if(state.view==='reports')return reportsPage();if(state.view==='activity')return activityPage();if(state.view==='archive')return archivePage();if(state.view==='workbook')return workbookPage();if(state.view==='detail')return detailPage();if(state.view==='editor')return editorPage();return menuPage();}
 const jcPanelExpansion=new Map();let jcPanelScope='';
 function jcCapturePanelExpansion(){if(!jcPanelScope)return;for(const [key,selector] of [['dependencies','#jcDependencyReport'],['breakdown','#jcLiveBreakdown'],['converter','.je-wb-unit-tool'],['tools','.je-menu-tools']]){const panel=root.querySelector(selector);if(panel)jcPanelExpansion.set((key==='tools'?'menu':jcPanelScope)+'|'+key,!!panel.open);}}
@@ -14650,7 +14655,7 @@ if(t.dataset.editKind&&state.content){state.content.recipe_kind=t.value;setDirty
 if(t.dataset.ing!==undefined&&t.dataset.field&&state.content){const x=state.content.ingredients?.[Number(t.dataset.ing)];if(!x)return;const f=t.dataset.field;x[f]=f==='quantity'?(t.value===''?'':Number(t.value)):t.value;if(f==='master_id')x.name=recipeName(t.value);setDirty();return;}
 });
 const onAuthChange=async()=>{const logged=!!user();root.hidden=false;document.body.classList.add('je-live');if(!logged){jcCostUser=null;jcCostState=null;jcFullDataReady=false;jcFullDataError='';jcResumeReady=false;jcResumeUser=null;jcResumeScroll=null;jcResumeRoute=null;state.view='menu';state.selectedId=null;state.wbSheet=null;cache.recipes=PUBLIC_CATALOG.map(r=>({...r,published_data:null}));cache.drafts=[];cache.links=[];cache.products=[];state.authReady=true;state.view=state.view==='editor'?'menu':state.view;document.body.classList.remove('je-excel');render();return;}await refresh();};
-window.JCRecipeCore={onAuthChange,refreshCompactLabel:jcRefreshCompactLabel,refreshWorkbookTabs:()=>{if(state.view==='workbook')render();},onCloudChange:()=>{if(user()&&!state.loading&&jcFullDataReady){collectCandidates();render()}},onSheetChange:()=>{},openDashboard:()=>go('overview')};
+window.JCRecipeCore={onAuthChange,syncProgress:jc223SyncProgress,refreshCompactLabel:jcRefreshCompactLabel,refreshWorkbookTabs:()=>{if(state.view==='workbook')render();},onCloudChange:()=>{if(user()&&!state.loading&&jcFullDataReady){collectCandidates();render()}},onSheetChange:()=>{},openDashboard:()=>go('overview')};
 onAuthChange();
 let jcPreviousUser=user()?.id||null;
 setInterval(()=>{const currentId=user()?.id||null;if(currentId!==jcPreviousUser){jcPreviousUser=currentId;onAuthChange().catch(console.warn)}},2500);
@@ -15281,4 +15286,5 @@ body.jc-cost-route #jcCoreApp .jc220-rowhead,body.jc-cost-route #jcCoreApp .jc22
 }
 </style>
 <style id="jcCostRice222">#jcCoreApp .jc222-rice>summary{background:#f5f8f5}#jcCoreApp .jc222-components{border-left:2px solid #c6d9cc;padding-left:12px;margin-top:10px}#jcCoreApp .jc222-rice>summary .jc220-name b:after{content:' ▸';font-size:11px;color:#62746a}</style>
+<style id="jcStartup223">#jcCoreApp .jc223-sync{display:flex;gap:12px;align-items:flex-start;color:#315a47}#jcCoreApp .jc223-sync>i{font-size:20px;margin-top:3px}#jcCoreApp .jc223-sync p{margin:5px 0}#jcCoreApp .jc223-sync small{font-size:11px;color:#62746a}</style>
 </body></html>
