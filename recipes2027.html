@@ -11021,6 +11021,20 @@ const jc275FillingIds=Object.freeze({"b1400339-c678-5491-905e-1c2d42be51c1":"dce
 function jc275PortionQty(perPiece,pieces){
  return Number.isFinite(perPiece)&&perPiece>0&&Number.isSafeInteger(pieces)&&pieces>0?perPiece*pieces:'';
 }
+// COMPACT 281: these archived order quantities were calculated from an entire 99.5 lb dough mix divided by filling pieces.
+// Keep the full-mix cost allocation dynamic, and distinguish allocation-equivalent weight from a physically weighed wrapper.
+const jc281FullMixIds=new Set(['d24b66d1-a1f2-59a6-97f4-bef27eb724a3','d01f23be-bdb8-59b4-bf76-b5c563151f77','f29a91ff-fba0-5c64-9236-93765f629710']);
+function jc281FullMixPortion(outputOz,count,pieces){
+ return Number.isFinite(outputOz)&&outputOz>0&&Number.isSafeInteger(count)&&count>0&&Number.isSafeInteger(pieces)&&pieces>0?outputOz*pieces/count:'';
+}
+function jc281FullMixLine(sheet,spec,n){
+ if(!jc281FullMixIds.has(sheet?.component_id))return undefined;
+ const all=bridge()?.getLibrary()?.sheets||[],find=id=>all.find(x=>x.component_id===id&&x.file===sheet.file)||all.find(x=>x.component_id===id);
+ const fill=find(jc275FillingIds[sheet.component_id]),dough=find(spec[1]);
+ const y=dough?measuredYield(dough,'oz'):null,count=fill?yieldValue(fill):null;
+ const cv=y?groupConvert(y.q,y.unit,'oz',spec[2]):null;
+ return jc281FullMixPortion(cv?.quantity,count,n);
+}
 function jc275DoughLine(sheet,row,servings){
  const spec=jc254DoughLinks[sheet?.component_id];
  if(!spec||Number(row)!==spec[3])return null;
@@ -11029,6 +11043,7 @@ function jc275DoughLine(sheet,row,servings){
  // Retain reviewed planning policies for Beef, Small, Fiery and Lobster.
  const reviewed=jc274LobsterDoughLine(sheet,row,1)||jc273FieryDoughLine(sheet,row,1)||jc261DoughLine(sheet,row,1);
  if(reviewed)return {...base,q:jc275PortionQty(Number(reviewed.q),n)};
+ const fullMix=jc281FullMixLine(sheet,spec,n);if(fullMix!==undefined)return {...base,q:fullMix};
  // Curry carrot dough: provisional culinary allocation, not the legacy 85.787 oz mass/count formula.
  // A saved positive order weight is authoritative; the 0.35 oz/piece default is an unmeasured working target.
  if(sheet?.component_id==='c9341297-6c4e-571e-854f-390ae3dbe12e'&&Number(row)===12){
@@ -13364,10 +13379,11 @@ window.JCRecipeAdvanced={
       if(wanted===null||b===null||Math.abs(b-wanted)>Math.max(0.00001,Math.abs(wanted)*0.0001))warnings.push('Dumpling reconciliation: '+input[0].name+' serving quantity differs from live filling allocation.');
      }
     }
-    if(!jc261FrozenSpecs[sheet.component_id]&&!['beaf9807-9bdc-55f2-a59f-59f58c7b61f4','c9341297-6c4e-571e-854f-390ae3dbe12e','797901a3-5041-5aef-a2ca-6a904a077332'].includes(sheet.component_id))warnings.push('Estimated production target: archived dough weight per piece retained as a planning standard, not measured consumption. The dough batch yield is calculated independently.');
+    if(jc281FullMixIds.has(sheet.component_id))warnings.push('Estimated production target: one full linked dough mix allocated across the live filling piece count, consistent with the archived costing formula. Allocated dough weight is not a measured wrapper weight; verify actual mix consumption.');
+    else if(!jc261FrozenSpecs[sheet.component_id]&&!['beaf9807-9bdc-55f2-a59f-59f58c7b61f4','c9341297-6c4e-571e-854f-390ae3dbe12e','797901a3-5041-5aef-a2ca-6a904a077332'].includes(sheet.component_id))warnings.push('Estimated production target: archived dough weight per piece retained as a planning standard, not measured consumption. The dough batch yield is calculated independently.');
    }
    if(sheet.component_id===jcHotOrderId)warnings.push('Estimated production target: Hot Pot Sticker allocates one dough mix to the filling batch; actual dough consumption has not been measured.');
-   if(portionSpec){const n=yieldValue(sheet),line=direct.find(x=>x.code===portionSpec[0]);if(n>0&&line){const cv=groupConvert(line.q,line.unit,'oz',line.name);if(cv&&cv.quantity/n>1)warnings.push(sheet.component_id==='c5c1f89e-d212-5f6d-801f-eaa1fc976bd6'?'Estimated production target: full dough mix cost allocated over the confirmed piece count; allocated input weight exceeds 1 oz per piece and is not the physical wrapper weight.':'Dough portion exceeds 1 oz per dumpling; verify serving weight and production allocation before relying on cost.');}}
+   if(portionSpec){const n=yieldValue(sheet),line=direct.find(x=>x.code===portionSpec[0]);if(n>0&&line){const cv=groupConvert(line.q,line.unit,'oz',line.name);if(cv&&cv.quantity/n>1)warnings.push((sheet.component_id==='c5c1f89e-d212-5f6d-801f-eaa1fc976bd6'||jc281FullMixIds.has(sheet.component_id))?'Estimated production target: full dough mix cost allocated over the current piece count; allocation-equivalent weight exceeds 1 oz per piece and is not the physical wrapper weight.':'Dough portion exceeds 1 oz per dumpling; verify serving weight and production allocation before relying on cost.');}}
    if(jc261FrozenSpec(sheet))warnings.push('Estimated production target: observed frozen order weight '+jc261FrozenSpec(sheet).oz+' oz / '+jc261FrozenSpec(sheet).pieces+' pieces. Dough and filling follow the current recipe allocation rules and editable piece count. Beef dough uses the entire linked dough mix cost divided by the live filling yield; Small Juicy uses its portion standard. Ingredient input mass may differ from finished weight due to unmeasured loss. Verify usable filling mass and actual batch count.');
    if(sheet.component_id==='e08a0d11-ee85-5a69-85b0-6ade9e8cecd7')warnings.push('Estimated dough basis: confirm actual usable dough weight and dough consumption for the production batch.');
    if(['d24b66d1-a1f2-59a6-97f4-bef27eb724a3','b83f2233-25d6-59b4-8d6d-f500436d2ab2'].includes(sheet.component_id)&&rows.some(x=>x.code==='P3073'&&Number(x.qty)>0))warnings.push('Dietary review required: the current house-made dough contains Special Lard with pork lard (P3073). Do not represent this formulation as vegetarian until an animal-fat-free recipe is validated.');
@@ -13426,7 +13442,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=279;
+const JC_COMPACT_BUILD=281;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -14486,7 +14502,8 @@ function jc237CostRows(c,t,tree,options,selected,production,priced){
  const rows=entries.map(e=>{
  if(e.g){const g=e.g,p=g.p,sh=options.find(x=>x.id===p.sourceSheetId)||options.find(x=>x.component_id===p.componentId)||(jc237LardIds.has(p.componentId)?options.find(x=>x.component_id===jc237LardMaster):null);
  const name=p.name||p.code||'Sub-recipe',label=sh&&sh.id!==selected.id?'<button type="button" class="jc237-link" data-jc230-prep="'+H(sh.id)+'">'+H(name)+' <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>':H(name);
- const detail=g.batch!==null?'Full worksheet: '+M(g.batch):'Full worksheet cost pending';const yieldDetail=priced?jc280PreparationText(g,c.rows):'';
+ const allocationNote=jc281FullMixIds.has(selected.component_id)&&p.code==='DD-INTERNAL'?' · Full-mix costing allocation; not measured wrapper weight':'';
+ const detail=(g.batch!==null?'Full worksheet: '+M(g.batch):'Full worksheet cost pending')+allocationNote;const yieldDetail=priced?jc280PreparationText(g,c.rows):'';
  const nested=(parent,depth=1)=>parent.children.map(n=>{
  const np=n.p,ns=options.find(x=>x.id===np.sourceSheetId)||options.find(x=>x.component_id===np.componentId)||(np.code==='SL-INTERNAL'?options.find(x=>x.component_id===jc237LardMaster):null);
  const nn=np.name||np.code||'Sub-recipe',nl=ns&&ns.id!==selected.id?'<button type="button" class="jc237-link" data-jc230-prep="'+H(ns.id)+'">'+H(nn)+'</button>':H(nn);
