@@ -13442,7 +13442,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=288;
+const JC_COMPACT_BUILD=289;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -14451,7 +14451,7 @@ function jc237TabSnapshot(c,ctx,sh){
  const y=jc228ServingYield(ctx,sh,jcCostYield(sh,d)),raw=String(d.rawYield||'').trim(),m=raw.match(/^(\d+(?:\.\d+)?)\s+([a-z][a-z ]*)$/i);
  let qty=y?.q??m?.[1]??'',unit=y?.unit||m?.[2]||'';
  if(!qty&&sh.id===ctx.x.main.id&&/^1(?:\.0+)?$/.test(raw)&&/^(Beef|Lamb|Poultry|Pork|Seafood|TOFU|VEGETABLES|Stir Fried Rice|Stir Fried Noodles|Noodle Dishes|Cold Appetizers|Hot Appetizers|Chef's Special)$/i.test(ctx.r.menu_category||'')){qty=1;unit='portions';}
- sc={rows:d.rows.map(r=>jcCostResolveCatalogRow(r,jcCostProducts())),preparations:d.preparations||[],inputLines:d.inputLines||[],yieldEstimated:!!y?.estimated,warnings:d.warnings||[],yield:String(qty),unit,error:''};
+ sc={rows:d.rows.map(r=>jcCostResolveCatalogRow(r,jcCostProducts())),preparations:d.preparations||[],inputLines:d.inputLines||[],yieldEstimated:!!y?.estimated,orderPieces:y?.pieces??null,warnings:d.warnings||[],yield:String(qty),unit,error:''};
  }catch(e){sc={rows:[],preparations:[],warnings:[],yield:'',unit:'',error:String(e.message||e)};}
  c.tabSnapshots.set(sh.id,sc);return sc;
 }
@@ -14465,6 +14465,33 @@ function jc244PreparationAllocations(tree){
   g.children.forEach(visit);
  }
  tree.roots.forEach(visit);return out;
+}
+// COMPACT 289: compare sellable bun orders directly on the master batch dashboard.
+function jc289BunOrderRows(c,ctx,options,priced){
+ if(jc287BunSheets[ctx.x.main.component_id]?.kind!=='batch')return [];
+ const candidates=jcToastCandidates(c,ctx);
+ return ['small','large'].map(size=>{
+  const sh=options.find(x=>jc287BunSheets[x.component_id]?.kind==='order'&&jc287BunSheets[x.component_id]?.size===size);
+  if(!sh)return {size,sh:null,count:null,food:null,price:null,percent:null,gross:null,contribution:null,estimated:false,status:'Worksheet unavailable'};
+  const sc=jc237TabSnapshot(c,ctx,sh),count=Number.isSafeInteger(sc.orderPieces)&&sc.orderPieces>0?sc.orderPieces:null;
+  const t=jcCostTotals({...sc,prices:c.prices,factor:'1',selling:'',target:'30'});
+  const hits=candidates.filter(p=>p.sale_unit===size+' portion'&&Number(p.selling_price)>0&&count!==null&&Number(/^\s*(\d+)\s+Count\b/i.exec(p.item_name||'')?.[1])===count);
+  const price=c.toastLoaded&&!c.toastError&&hits.length===1?Number(hits[0].selling_price):null;
+  const food=priced&&t.complete&&t.output===1&&count!==null?t.per:null;
+  const m=jcFoodMetrics(price,food);
+  const status=c.toastError?'Toast unavailable':!c.toastLoaded?'Loading Toast prices':price===null?'Price / order count not matched':!priced?'Loading ingredient costs':food===null?'Cost incomplete':jcCostPerformance(m.percent).label;
+  return {size,sh,count,food,price,percent:m.percent,gross:m.gross,contribution:m.contribution,estimated:t.estimated,status};
+ });
+}
+function jc289BunOrderSummary(c,ctx,options,priced){
+ const rows=jc289BunOrderRows(c,ctx,options,priced);if(!rows.length)return '';
+ const M=v=>Number.isFinite(v)?jcCM(v):'Pending',P=v=>Number.isFinite(v)?v.toFixed(2)+'%':'Pending';
+ return '<section class="jc237-tabstrip" aria-label="Small and large order food costs"><div class="jc237-tabheading"><strong>Small &amp; Large order profitability</strong><small>Toast selling prices · per complete order · food costs only</small></div><div class="jc237-gridwrap" style="margin:0"><table class="jc237-grid"><thead><tr><th>Order size</th><th>Pieces / order</th><th>Food cost / order</th><th>Toast selling price</th><th>Food cost %</th><th>Food-only contribution</th><th>Food-only margin</th></tr></thead><tbody>'+rows.map(r=>{
+ const label=r.size==='small'?'Small order':'Large order',level=jcCostPerformance(r.percent).level;
+ const link=r.sh?'<button type="button" class="jc237-link" data-jc230-prep="'+H(r.sh.id)+'">'+H(label)+'</button>':H(label);
+ const num=(v)=>'<td class="num">'+H(v)+'</td>';
+ return '<tr><td>'+link+'<small>'+H(r.estimated?'Estimated cost basis':r.food===null?'Cost not confirmed':'Calculated cost')+'</small></td>'+num(r.count===null?'Pending':String(r.count))+num(M(r.food))+num(M(r.price))+'<td class="num"><strong>'+H(P(r.percent))+'</strong><small><span class="jc214-flag '+H(level)+'"><span aria-hidden="true"></span>'+H(r.status)+'</span></small></td>'+num(M(r.contribution))+num(P(r.gross))+'</tr>';
+ }).join('')+'</tbody></table></div></section>';
 }
 function jc237CostTabs(c,t,ctx,options,selected,priced,summary){
  const ordered=[ctx.x.main,...options.filter(x=>x.id!==ctx.x.main.id)],unique=jc237CanonicalTabs(ordered,sourceSheets(),ctx.x.main);
@@ -14604,6 +14631,7 @@ function jcExistingMobileCost(c,t,ctx,recipes,cats,ui){
  const headlineUnit=jcToastUnit(mainView.unit)==='portion'?'order':mainView.unit||'unit';
  const headlineKpis=mainIsSale?kpi('Food cost / '+headlineUnit,mainFood!==null?M(mainFood):'Pending',mainFood!==null?(mainOrderPieces?M(mainFood/mainOrderPieces)+' / dumpling':mainTotals.estimated?'Estimated cost':'Calculated'):'Incomplete cost','jc228-cost')+kpi('Selling price',mainPrice!==null?M(mainPrice):'—',mainView.sellingEdited?'Scenario':mainView.sellingSource?'Toast menu price':'Price not matched')+kpi('Food-only contribution',mainMetrics.contribution===null?'Pending':M(mainMetrics.contribution),'Selling price less recipe ingredients; not net profit')+kpi(mainTotals.estimated?'Estimated food cost %':'Food cost %',mainMetrics.percent===null?'Pending':P(mainMetrics.percent),mainPerformance.label,'jc228-'+mainPerformance.level)+kpi(mainTotals.estimated?'Estimated food-only margin':'Food-only margin',mainMetrics.gross===null?'Pending':P(mainMetrics.gross),'Recipe ingredients only; not operating margin','jc228-margin'):productionKpis;
  out+='<section class="jc228-summary jc238-summary"><div class="jc228-recipehead"><div><div class="jc228-eyebrow">'+H(jcMenuCategory(ctx.r)||ctx.r.department||'Recipe library')+'</div><h2>'+H(headlineName)+'</h2><p>'+H(headlineBasis)+'</p></div><div class="jc228-review">'+flag(mainQuality.level,mainQuality.label)+'</div></div><div class="jc228-kpis'+(!mainIsSale?' jc230-production-kpis':'')+'">'+headlineKpis+'</div></section>';
+ if(selected.id===ctx.x.main.id)out+=jc289BunOrderSummary(c,ctx,options,priced);
  out+=jc237CostTabs(c,t,ctx,options,selected,priced,{spec:mainSpec,orderPieces:mainOrderPieces,food:mainFood,totals:mainTotals,sale:mainIsSale})+'<div class="jc239-actions"><button type="button" class="jcc-btn" data-jc239-open-recipe="1">Open selected recipe / edit quantities and yield</button></div>';
  if(priced&&food===null&&!production){out+='<div class="jc233-pending"><div><strong>Food cost incomplete</strong><small>Profit and margin are unavailable until the required costs and yield are resolved.</small></div>'+(known!==null?'<div><strong>'+H(M(known))+'</strong><small>Known ingredient subtotal '+H(basisName)+' · not final food cost</small></div>':'')+'</div>';}
  if(orderSizeMismatch)out+='<p class="jcc-warning">Dumpling order size is not confirmed. Do not interpret a piece price as a complete order price.</p>';
