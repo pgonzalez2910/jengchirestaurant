@@ -10364,17 +10364,29 @@ function jcDoughPrep(s){return jcDoughScope(s)&&/\bdough\b/i.test(String(s?.shee
 function jcDumplingDough(s){return jcDoughPrep(s)&&/dumplings?/i.test(String(s.file)+' '+String(s.name));}
 function jcDoughWeightHeader(s){return jcDoughPrep(s)&&! /green onion/i.test(String(s.name)+' '+String(s.sheet));}
 function jcDoughWeightCell(s,r,c){return jcDoughWeightHeader(s)&&Number(r)===(s.component_id===jcHotDoughId?4:6)&&Number(c)===6;}
+function jc267FormulaWhiteDough(s){return !!s&&approvedMushroomMasters['DD-INTERNAL'].ids.includes(s.component_id);}
+function jc267DirectDoughMass(lines){
+ if(!Array.isArray(lines)||!lines.length)return null;
+ let oz=0;
+ // Only immediate inputs: Special Lard is a finished 18 lb ingredient, not another 18 lb plus its raw materials.
+ for(const x of lines){
+  const q=Number(x.q),u=String(x.unit||'').trim().toLowerCase();
+  if(x.q==null||x.q===''||!Number.isFinite(q)||q<0)return null;
+  if(!q)continue;
+  const unit=/^(lbs|pounds?)$/.test(u)?'lb':/^ounces?$/.test(u)?'oz':u;
+  if(!['lb','oz'].includes(unit)&&x.code!=='R1326')return null;
+  const v=groupConvert(q,unit,'oz',x.code==='R1326'?'Tap Water':x.name);
+  if(!v||!Number.isFinite(v.quantity)||v.quantity<0)return null;
+  oz+=v.quantity;
+ }
+ return oz>0?{oz,basis:'Estimated dough yield (direct input weight)'}:null;
+}
 function jcDoughMass(s){
  if(!jcDoughPrep(s))return null;
- // Owner-approved standard finished usable batch target, not a measured actual yield.
- if(jcDumplingDough(s)){
-  // Keep 90 lb as the approved default, but use a saved dedicated mass field for the two audited dough masters.
-  if(['e08a0d11-ee85-5a69-85b0-6ade9e8cecd7','45e82113-9e38-54df-8625-ac3551bc7018'].includes(s.component_id)){
-   const raw=String(state(s).cells?.['6:6']??'').trim(),m=raw.match(/^(\d+(?:\.\d+)?)\s*(?:lb|lbs)?$/i);
-   if(m&&Number(m[1])>0)return {oz:Number(m[1])*16,basis:'Recipe target yield'};
-  }
-  return {oz:90*16,basis:'Recipe target yield'};
- }
+ // Shared white dough has one live input-based weight calculation, never a fixed 90 lb denominator.
+ if(jc267FormulaWhiteDough(s))return jc267DirectDoughMass(liveIngredientLines(s));
+ // Unreviewed colored or distinct dough formulations keep their previous production target.
+ if(jcDumplingDough(s))return {oz:90*16,basis:'Recipe target yield'};
  const edits=state(s).cells||{};
  const saved=String(s.component_id===jcHotDoughId?(/^\d+(?:\.\d+)?\s*lb$/i.test(String(edits['4:6']??'').trim())?edits['4:6']:edits['6:6']??''):edits['6:6']??'').trim();
  const separate=jcDoughWeightHeader(s)&&saved.match(/^(\d+(?:\.\d+)?)\s*lb$/i);
@@ -11110,7 +11122,7 @@ function jcRenderedRaw(sheet,row,col,cell){
  }
  const bunDough=jcBunDoughValue(sheet,row,col);if(bunDough!==null)return fmt(bunDough)+(Number(col)===6?' oz':'');
  if(jcBunSheet(sheet)&&!jcBunOrder(sheet)&&Number(col)===4&&/^\s*DOUGH\s*\/\s*BUN\s*:/i.test(String(cell?.v??'')))return 'DOUGH / BATCH (oz):';
- if(jcDoughWeightHeader(sheet)&&Number(row)===5&&Number(col)===6)return 'DOUGH YIELD (lb):';
+ if(jcDoughWeightHeader(sheet)&&Number(row)===5&&Number(col)===6)return jc267FormulaWhiteDough(sheet)?'CALC. DOUGH YIELD (lb):':'DOUGH YIELD (lb):';
  if(jcDoughWeightCell(sheet,row,col))return cellValue(sheet,row,col);
  if(jcDoughWeightHeader(sheet)&&/^\s*YIELD(?:\s*\(BUNS\))?\s*:/i.test(String(cell?.v??'')))return 'PRODUCTION COUNT:';
  if(jcDumplingDough(sheet)&&isYield(sheet,row,col)){const n=jcDoughCount(sheet);return n?String(n)+' dumplings':'';}
@@ -11427,6 +11439,7 @@ function rowHtml(sheet,rawRow,maxCol,merge,rowsExist,lastUsed,noteAt,compactSpar
   if(jcSauceQuartMaster(sheet)&&col===6&&[4,6].includes(Number(r)))sty+=';text-align:left!important;padding-left:10px!important;';
   if(col===7&&(isIngredient||header))sty+=';color:#17243a!important;background:'+(header?'#a3ce68':'#fff')+'!important;text-align:left!important;white-space:normal!important;'; if(col===7&&header)val='PRODUCT SELECTOR · Code | Name';
   if(isIngredient&&[0,1,2,3,7].includes(col)&&(fillingReference(sheet,r)||jcTurnoverDoughLine(sheet,r)))editable=false;
+ if(jc267FormulaWhiteDough(sheet)&&jcDoughWeightCell(sheet,r,col))editable=false;
  if(jcTurnoverSpec(sheet)?.order===sheet.component_id&&isYield(sheet,r,col))editable=false;
  if(sheet.component_id===jcShrimpWontonSpec.piece&&(isYield(sheet,r,col)||Number(r)===6&&col===6||isIngredient))editable=false;
  if(sheet.component_id===jcShrimpWontonSpec.filling&&((Number(r)===22&&col===0)||(col===6&&[5,7].includes(Number(r)))))editable=false;
@@ -12057,7 +12070,7 @@ function measuredYield(sheet,requestedUnit=''){
  const mooUnit={"c4702027-9000-4000-8000-000000000002":"qt","c4702027-9000-4000-8000-000000000003":"oz"}[sheet.component_id];if(mooUnit){const raw=String(cellValue(sheet,6,6)??'').trim(),p=jcAuditParse(raw||cellValue(sheet,4,6),mooUnit);return p&&[mooUnit,'oz','lb'].includes(p.unit)?{...p,estimated:!raw}:null;}
  const pdfYieldUnit={"c4702027-8000-4000-8000-000000000003":"each","c4702027-8000-4000-8000-000000000004":"qt","c4702027-8000-4000-8000-000000000005":"qt"}[sheet.component_id];if(pdfYieldUnit){const raw=String(cellValue(sheet,6,6)??'').trim(),p=jcAuditParse(raw||cellValue(sheet,4,6),pdfYieldUnit);return p&&[pdfYieldUnit,...(pdfYieldUnit==='qt'?['oz','lb']:[])].includes(p.unit)?{...p,estimated:!raw}:null;}
  // Special Lard's archived yield is a total weight with a batch-count annotation; row 6 is prep time, not actual yield.
- if(jcMushroomCode(sheet)==='SL-INTERNAL'){const raw=String(cellValue(sheet,4,6)??'').trim().replace(/\s*\(\s*\d+\s*batches?\s*\)\s*$/i,'');const p=jcAuditParse(raw,'lb');return p&&['lb','oz'].includes(p.unit)?{...p,estimated:true}:null;}
+ if(mushroomMaster(sheet)===approvedMushroomMasters['SL-INTERNAL']){const raw=String(cellValue(sheet,4,6)??'').trim().replace(/\s*\(\s*\d+\s*batches?\s*\)\s*$/i,'');const p=jcAuditParse(raw,'lb');return p&&['lb','oz'].includes(p.unit)?{...p,estimated:true}:null;}
  if(jcMooncakeOutputCodes[sheet.component_id]){const actual=String(cellValue(sheet,6,6)??'').trim(),raw=actual||cellValue(sheet,4,6),p=jcAuditParse(raw,'lb');return p&&['lb','oz'].includes(p.unit)?{...p,estimated:!actual}:null;}
  if(sheet.component_id==='ac0e8745-a5df-5355-97d6-876f2f9ade95'){const q=yieldValue(sheet);return q&&Number.isInteger(q)?{q,unit:'each',estimated:true}:null;}
  if(sheet.component_id==='058f3e1c-2713-5ee1-a19c-357c7132acb4'){const raw=String(cellValue(sheet,6,6)??'').trim(),p=jcAuditParse(raw||cellValue(sheet,4,6),'oz');return p?.unit==='oz'?{...p,estimated:!raw}:null;}
@@ -12862,11 +12875,12 @@ async function setCell(sheet,row,col,value){
  if(jcWontonOrder(sheet))throw Error('The eight-wonton order is calculated from its editable production masters.');
  if(isBlankNoteCell(sheet,row,col))throw Error('Notes and prep instructions are intentionally blank in the active Recipe Book.');
  if(jcDoughWeightCell(sheet,row,col)){
+  if(jc267FormulaWhiteDough(sheet))throw Error('White dough yield is calculated from the live ingredient weights. Edit the ingredient quantities instead.');
   const m=String(value).trim().match(/^(\d+(?:\.\d+)?)\s*(?:lb|lbs|pounds?)?$/i);
   if(!m||!(Number(m[1])>0))throw Error('Enter a positive dough yield in pounds');
   const draft=currentDraft(sheet);draft.cells[sheet.component_id===jcHotDoughId?'4:6':'6:6']=Number(m[1])+' lb';await save(sheet,draft);return true;
  }
- if(jcDumplingDough(sheet)&&isYield(sheet,row,col))throw Error('Edit the dough weight in the Dough Yield (lb) field.');
+ if(jcDumplingDough(sheet)&&isYield(sheet,row,col))throw Error(jc267FormulaWhiteDough(sheet)?'White dough weight is calculated automatically from the live ingredient quantities.':'Edit the dough weight in the Dough Yield (lb) field.');
  if(sheet.component_id===jcHotFillingId&&isYield(sheet,row,col)){const m=String(value).trim().match(/^(\d+)\s*(?:hot pot stickers?|pcs?|pieces?)?$/i);if(!m||Number(m[1])<1)throw Error('Enter a positive whole-number Hot Pot Sticker production yield');value=Number(m[1]);}
  if(sheet.component_id==='1e732f5b-ebda-5357-b656-ffe216f6fe16'&&isYield(sheet,row,col)){
   const m=String(value).trim().match(/^(\d+(?:\.\d+)?)\s*(qt|gal|fl oz|oz|lb)?$/i);
@@ -13312,7 +13326,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=266;
+const JC_COMPACT_BUILD=267;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
