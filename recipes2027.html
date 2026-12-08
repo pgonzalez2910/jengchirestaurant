@@ -11630,6 +11630,17 @@ function jcSyncGarlicDraft(sheet,d){
  if(q===''||q==null||!Number.isFinite(Number(q))||Number(q)<0||!['oz','lb'].includes(unit.toLowerCase()))throw Error('Enter a nonnegative garlic weight in oz or lb.');
  f[0].set(0,Number(q));f[0].set(1,unit);
 }
+// A registered worksheet section title is not a purchased ingredient or a missing quantity.
+function jc321TiramisuSectionHeading(sheet,row,p,q,unit,selector){
+ const family=sheet?.custom_cake?.source_id===jcTiramisuBatchId||[jcTiramisuBatchId,jcTiramisuPortionId].includes(sheet?.component_id);
+ if(!family||!/^CENTER FILLING$/i.test(String(p?.name||'').trim()))return false;
+ const blank=v=>v==null||String(v).trim()==='';
+ const placeholder=v=>/^(?:|0|-|PENDING(?:-CT\s*#)?|ADD TO MASTER|N\/A|TBD)$/i.test(String(v??'').trim());
+ const archived=(sheet.ingredients||[]).find(i=>Number(i.r)===Number(row)&&/^CENTER FILLING$/i.test(String(i.name||'').trim()));
+ if(!archived||!blank(archived.q)||!blank(archived.u)||!placeholder(archived.code))return false;
+ const sel=String(selector??'').trim();
+ return blank(q)&&blank(unit)&&placeholder(p?.code)&&(placeholder(sel)||/^(?:(?:PENDING(?:-CT\s*#)?|0|-)\s*\|\s*)?CENTER FILLING$/i.test(sel));
+}
 function jc251ExcludedServingItem(sheet,item){return sheet?.component_id==='c5c1f89e-d212-5f6d-801f-eaa1fc976bd6'&&/^(?:house[- ]made\s+)?ginger vinegar$/i.test(String(item?.name||'').trim());}
 function liveIngredientLines(sheet){return jcGarlicSynchronizeLines(sheet,jcRawLiveIngredientLines(sheet)).filter(x=>!jc251ExcludedServingItem(sheet,x)).map(x=>sheet.component_id==='2548d40f-16fc-5825-b327-7aa3ab04154c'&&x.code==='P6052'&&/^(each|ea)$/i.test(x.unit)?{...x,code:'',name:'Whole Headless Duck'}:x);}
 function jcRawLiveIngredientLines(sheet){
@@ -11643,6 +11654,7 @@ function jcRawLiveIngredientLines(sheet){
   const p=productForRow(sheet,rr),cell=(row.c||[]).find(c=>Number(c.c)===0);
   let q=linkedFormulaValue(sheet,rr,0,cell)??linkedPreparedQuantity(cellValue(sheet,rr,0),p.code);
   if(isProtected(sheet)){const base=yieldValue(sheet,true),target=yieldValue(sheet);if(base&&target&&q!==''&&q!=null&&Number.isFinite(Number(q)))q=Number(q)*target/base;}
+  if(jc321TiramisuSectionHeading(sheet,rr,p,q,cellValue(sheet,rr,1),cellValue(sheet,rr,7)))continue;
   if(q!==''&&q!=null&&Number.isFinite(Number(q))&&(p.code||p.name))out.push({...p,code:p.code||'PENDING-CT #',q:Number(q),unit:String(cellValue(sheet,rr,1)||'')});
  }
  for(const row of st.added_rows||[]){const v=row.cells||{},p=addedProductLabel(v);if(v[0]!==''&&v[0]!=null&&Number.isFinite(Number(v[0]))&&(p.code||p.name))out.push({...p,code:p.code||'PENDING-CT #',q:linkedPreparedQuantity(v[0],p.code),unit:String(v[1]||'')});}
@@ -13352,7 +13364,7 @@ window.JCRecipeAdvanced={
  if(ref&&(state(ref.src).removed_rows||[]).map(String).includes(String(ref.row)))continue;
  const p=live?.name?live:raw,cell=(r.c||[]).find(c=>Number(c.c)===0);
  const q=bun!==null?bun:live?live.q:ref?'':linkedFormulaValue(src,r.r,0,cell)??cellValue(src,r.r,0);
- if(/^CENTER FILLING$/i.test(String(p.name||'').trim())&&/tiramisu/i.test(String(src.name||src.sheet||src.file||''))&&(q===''||q==null)&&!String(cellValue(src,r.r,1)||'').trim()&&!String(cellValue(src,r.r,7)||'').trim())continue;
+ if(jc321TiramisuSectionHeading(src,r.r,p,q,cellValue(src,r.r,1),cellValue(src,r.r,7)))continue;
  if(!jc251ExcludedServingItem(src,p)&&p.name&&(q===''||q==null||!Number.isFinite(Number(q))||Number(q)<0))warnings.push(label+' / '+p.name+': quantity needs verification');}for(const r of st.added_rows||[]){const p=addedProductLabel(r.cells||{}),q=r.cells?.[0];if(!jc251ExcludedServingItem(src,p)&&p.name&&(q===''||q==null||!Number.isFinite(Number(q))))warnings.push(label+' / '+p.name+': quantity needs verification');}};
    if(jcWontonOrder(sheet)){for(const rr of [10,29]){const ref=jcWontonRef(sheet,rr);if(ref?.src){inspect(ref.src,ref.src.name);const y=measuredYield(ref.src);if(!y||!(y.q>0))warnings.push(ref.src.name+': finished batch yield requires verification');else if(y.estimated)warnings.push(ref.src.name+': allocation uses a target/estimated production yield');}}}else inspect(sheet,sheet.name);
    if([jcCrabBatchId,jcCrabOrderId].includes(sheet.component_id))warnings.push('Estimated production target: Crab Rangoon frying oil default is 0.15 oz net oil per piece unless a saved quantity replaces it; actual fryer consumption and wrapper weight remain unmeasured.');
@@ -13460,7 +13472,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=320;
+const JC_COMPACT_BUILD=321;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
