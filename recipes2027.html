@@ -14113,8 +14113,18 @@ function jcCostYield(sheet,d){const id=sheet?.component_id;
  if(orderPieces){const raw=String(d.rawYield||'').trim(),m=raw.match(/^(\d+)(?:\.0+)?\s*(?:pcs?|pieces?|dumplings?)?$/i);if(m&&Number(m[1])===orderPieces)return {q:1,unit:'portions',note:'1 order = '+orderPieces+' dumplings (source worksheet)'};if(m&&Number(m[1])>0)return {q:Number(m[1]),unit:'pieces',note:'Changed piece count — confirm selling unit before comparing to Toast'};return null;}
  const almond=jcCostAlmondYield(sheet,d.rawYield);if(almond)return almond;if(id==='430f8e78-e09f-4d0a-a795-512935abc813')return {q:1,unit:'portions',note:'1 order = 5 pieces (source worksheet)'};const raw=String(d.rawYield||'').trim(),p=raw.match(/^(\d+(?:\.\d+)?)\s*(?:portions?|orders?|servings?)\s*$/i);if(p&&Number(p[1])>0&&(!d.yield||jcCostUnit(d.yield.unit)==='each'||jcCostUnit(d.yield.unit)==='portion'))return {q:Number(p[1]),unit:'portions'};if(d.yield?.q>0)return d.yield;if(id==='5733678e-21a4-5abf-82ee-b3531bba0d94'&&/^\d+$/.test(raw)&&Number(raw)>0)return {q:Number(raw),unit:'pieces',note:'Production pieces, not sellable orders'};return null;}
 // Market fallback only for incompatible celery count purchases; preserve saved vendor records.
+// Reference costs for items awaiting actual CT mapping. Never invent a CT product number.
+const jcPendingMarketCosts=Object.freeze({
+ 'fried onion':{amount:6.99,pack:16,unit:'oz',usable:100,date:'2026-12-08',price_type:'market',source:'Flying Horse fried red onion, 16 oz, Walmart Business reference (not Jeng Chi invoice): https://business.walmart.com/ip/Flying-Horse-Fried-Red-Onion-16-Oz-454-g-454/200023129'},
+ 'bamboo leaves':{amount:9.19,pack:14,unit:'oz',usable:100,date:'2026-12-08',price_type:'market',source:'Temple of Thai dried bamboo leaves, 14 oz, reference price (not Jeng Chi invoice); assumes dry purchased weight, not soaked weight: https://www.templeofthai.com/food/chinese/bambooleaves-3400000299.php'}
+});
+function jcPendingMarketForRow(r){
+ if(/^[PR][0-9]+$|[-_]INTERNAL$/i.test(String(r.code||'')))return null;
+ const n=String(r.name||'').trim().toLowerCase(),key=n==='fried onions'?'fried onion':n;
+ return jcPendingMarketCosts[key]||null;
+}
 function jc234PriceForRow(r,prices){
- const p=prices.get(r.code);
+ const p=prices.get(r.code)||jcPendingMarketForRow(r);
  if(r.code!=='P1658'||!p||!['each','bunch','bunches'].includes(jcCostUnit(p.unit))||!Object.hasOwn(jcCostMass,jcCostUnit(r.unit)))return p;
  const a=jcCN(p.amount),b=jcCN(p.pack),u=jcCN(p.usable);
  if(a===null||a<0||!(b>0)||!(u>0&&u<=100)||!String(p.source||'').trim())return p;
@@ -14141,7 +14151,7 @@ function jc271WholeEggWeight(r,to){
 }
 function jc271RowConvert(q,r,to){const e=jc271WholeEggWeight(r,to);return e?q*jcCostMass[jcCostUnit(r.unit)]/e.ozPerEgg/(jcCostUnit(to)==='dozen'?12:1):jcCostConvert(q,r.unit,to,r.code);}
 function jcCostLine(r,prices,factor){if(r.recovery)return jc239AllocateRecovery(r,prices,factor);const q=jcCN(r.qty),p=jc234PriceForRow(r,prices),a=jcCN(p?.amount),b=jcCN(p?.pack),u=jcCN(p?.usable);
- if(!r.code||!r.name||q===null||q<0||!r.unit)return {v:null,status:r.code==='P1227'?'Enter measured frying oil consumption':'Incomplete ingredient'};
+ if((!r.code&&!jcPendingMarketForRow(r))||!r.name||q===null||q<0||!r.unit)return {v:null,status:r.code==='P1227'?'Enter measured frying oil consumption':'Incomplete ingredient'};
  if(q===0)return {v:0,status:'Zero quantity'};
  if(!p||a===null||a<0||!(b>0)||!(u>0&&u<=100)||!p.unit||!String(p.source||'').trim())return {v:null,status:'Price / source required'};
  const n=jc271RowConvert(q*factor,r,p.unit);if(n===null)return {v:null,status:r.code==='P1658'&&['lb','oz'].includes(jcCostUnit(r.unit))&&['each','bunch'].includes(jcCostUnit(p.unit))?'Celery: measured bunch weight or verified price per lb required':r.code==='P1387'&&jcCostUnit(r.unit)==='each'?'Wrapper weight required — enter measured batch wrapper weight in oz or lb':'Unit conversion required ('+r.unit+' to '+p.unit+')'};
@@ -14291,7 +14301,7 @@ function jcCostQuality(c,t,now=Date.now()){
   if(p&&Number(r.qty)>0){
    if(/PACKAGE REVIEW|confirm vendor case configuration/i.test(p.source||''))add('red',n,'Purchase package specification is disputed; review source before relying on cost.');
    if(p.referenceFallback)add('amber',n,'Invoice price verified per bunch; 1 lb reference bunch weight is an estimate, not a supplier measurement.');
-   else if(p.price_type==='market')add('amber',n,'Market reference, not an actual Jeng Chi purchase price.');
+   else if(p.price_type==='market')add('amber',n,jcPendingMarketForRow(r)?'Provisional name-based market reference; actual CrunchTime mapping and purchase price not confirmed.':'Market reference, not an actual Jeng Chi purchase price.');
    else if(p.price_type==='manual')add('amber',n,'Purchase order, catalog or manual reference; verify against recent supplier invoice.');
    const date=Date.parse(p.date||p.price_date||'');if(!Number.isFinite(date))add('amber',n,'Purchase price date unavailable.');
    else if(now-date>90*86400000)add('amber',n,'Price record more than 90 days old; verify against recent purchasing records.');
