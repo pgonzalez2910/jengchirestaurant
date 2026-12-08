@@ -10518,7 +10518,7 @@ function jcShrimpFillingWeight(){
  return sum/count;
 }
 function cellValue(sheet,row,col){
- const frozen=jc261FrozenSpec(sheet);if(frozen&&sheet.component_id===frozen.fill&&isYield(sheet,row,col)){const p=jc261Plan(sheet,frozen);return p?p.count:'';}
+ const frozen=jc261FrozenSpec(sheet);if(frozen&&sheet.component_id===frozen.fill&&isYield(sheet,row,col)){const p=jc261Plan(sheet,frozen);if(!p)throw Error('Frozen dumpling calibration: verify live filling mass');return p.count;}
  if(sheet?.component_id==='c353f8e7-8450-5983-a49d-537e5df227dc'&&Number(row)===3&&Number(col)===6)return 'BATCH YIELD TARGET (QT)';
  if(sheet?.component_id==='19147dbe-d5b3-500c-8fdc-2bdebdd387f2'){
   if(Number(row)===2&&Number(col)===2)return 'Fruit Cake — Production Batch';
@@ -10813,6 +10813,8 @@ function jcBakeryCakeTarget(sheet){return sheet?.working_yield_target||jcBakeryC
 const jcMacaronServingMasters=Object.freeze({...jcCakeRollServingMasters,...jcBakeryCakeServingMasters,"8509f2c9-1b98-5e3f-a4e8-b8d2d2516019":"8d88e20e-99af-5ff4-90eb-512ad8bcd679","0e61fdeb-8d1b-5a03-84dc-8e11e252c602":"5ea27753-0295-5b3b-b10b-b19f9425d7b9","867d4421-8d2c-5647-ae18-736709e9a757":"71c66045-d5a3-5a3e-9a34-5b6fa4bcb7f5","9c68bad0-521f-5b92-88fa-fc43955117a5":"4cb26dfb-9129-585d-98bc-babadd485fe4"});
 function jcMacaronServingMaster(sheet){const id=jcMacaronServingMasters[sheet?.component_id];return id?(bridge()?.getLibrary()?.sheets||[]).find(x=>x.component_id===id&&x.file===sheet.file)||null:null;}
 function fillingReference(sheet,row){
+ const frozen=jc261FrozenSpecs[sheet?.component_id],rr261=Number(row);
+ if(frozen&&rr261>=8&&rr261<=20&&rr261!==10){const all=bridge()?.getLibrary()?.sheets||[],src=all.find(x=>x.component_id===frozen.fill&&x.file===sheet.file)||all.find(x=>x.component_id===frozen.fill);if(!src)throw Error('Frozen dumpling filling master unavailable');return {src,row:rr261<10?rr261:rr261-1};}
  // Pork Crab white pepper: source master row 19; legacy serving row 20 contains a text placeholder.
  if(sheet?.component_id==='b502e50d-4cdd-5caa-9dd4-443596fc1cf6'&&Number(row)===20){const src=(bridge()?.getLibrary()?.sheets||[]).find(x=>x.component_id==='4347a594-ce3e-5532-99e9-b53a44d46af7'&&x.file===sheet.file);return src?{src,row:19}:null;}
  if(jcMacaronServingMasters[sheet?.component_id]){const src=jcMacaronServingMaster(sheet);return src&&(sheet.ingredients||[]).some(i=>Number(i.r)===Number(row))?{src,row:Number(row)}:null;}
@@ -10920,7 +10922,9 @@ const jc261FrozenSpecs=Object.freeze({
 });
 function jc261FrozenSpec(s){return jc261FrozenSpecs[s?.component_id]||Object.values(jc261FrozenSpecs).find(x=>x.fill===s?.component_id);}
 function jc261FillingOz(s){
- const lines=liveIngredientLines(s);let mass=0;
+ const st=state(s),removed=new Set((st.removed_rows||[]).map(String)),lines=[];let mass=0;
+ for(const row of s.rows||[]){const rr=Number(row.r);if(!ingredientRow(s,rr)||removed.has(String(rr)))continue;const p=productForRow(s,rr);if(!p.code&&!p.name)continue;const q=cellValue(s,rr,0);if(q===''||q==null)return null;lines.push({q:linkedPreparedQuantity(q,p.code),unit:cellValue(s,rr,1)});}
+ for(const row of st.added_rows||[]){const v=row.cells||{},p=addedProductLabel(v);if(!p.code&&!p.name)continue;if(v[0]===''||v[0]==null)return null;lines.push({q:linkedPreparedQuantity(v[0],p.code),unit:v[1]});}
  for(const l of lines){const q=Number(l.q),u=String(l.unit||'').trim().toLowerCase();if(!Number.isFinite(q)||q<0)return null;if(!q)continue;
   if(/^(lb|lbs|pound|pounds)$/.test(u))mass+=q*16;
   else if(/^(oz|ounce|ounces)$/.test(u))mass+=q;
@@ -13202,7 +13206,7 @@ function jc243BeefOrderAudit(sheet,direct){
   if(wanted===null||b===null||Math.abs(b-wanted)>Math.max(0.00001,Math.abs(wanted)*0.0001))warnings.push('Beef Juicy six-piece reconciliation: '+inputs[0].name+' differs from the live filling batch allocation; review serving linkage');
  }
  const dough=direct.filter(x=>x.code==='DD-INTERNAL');
- if(dough.length!==1||dough[0].unit!=='oz'||Math.abs(Number(dough[0].q)-jc254BeefDoughStandard(sheet,6))>0.000001||!Number.isFinite(Number(dough[0].q)))warnings.push('Beef Juicy six-piece reconciliation: dough must equal the current six-dumpling dough portion standard');
+ if(dough.length!==1||dough[0].unit!=='oz'||Math.abs(Number(dough[0].q)-jc261DoughLine(sheet,10,6).q)>0.000001||!Number.isFinite(Number(dough[0].q)))warnings.push('Beef Juicy six-piece reconciliation: dough must equal the current six-dumpling dough portion standard');
  return warnings;
 }
 function jc244BeefDependencyAudit(nodes){
@@ -13235,6 +13239,7 @@ window.JCRecipeAdvanced={
    let y=null;try{y=measuredYield(sheet);}catch(e){}
    if(y?.estimated)warnings.push('Selected worksheet uses a target rather than measured output yield');
    if(['c5c1f89e-d212-5f6d-801f-eaa1fc976bd6','2a277004-4d2d-5ba2-94ca-e2590dec0334'].includes(sheet.component_id))warnings.push('Estimated production target: recipe yield is not a measured full-batch sellable count. Match actual production counts to the quantities of filling and dough consumed; daily piece totals alone do not establish batch yield. Archived kitchen recipe lists 4 oz each of green onion and ginger versus current master 1 lb each. Current master retained.');
+   if(jc261FrozenSpecs[sheet.component_id]){const spec=jc261FrozenSpecs[sheet.component_id],mass=direct.reduce((sum,x)=>{const q=Number(x.q),u=String(x.unit||'').toLowerCase();return sum+(/^(lb|lbs)$/.test(u)?q*16:u==='oz'?q:NaN);},0);if(!Number.isFinite(mass)||Math.abs(mass-spec.oz)>0.01)warnings.push('Frozen order reconciliation: calculated ingredient mass does not match observed frozen order weight');}
    if(jc261FrozenSpec(sheet))warnings.push('Estimated production target: observed frozen order weight '+jc261FrozenSpec(sheet).oz+' oz / '+jc261FrozenSpec(sheet).pieces+' pieces. Dough/filling split is provisional (approximately 30/70); live ingredient mass assumes no unmeasured filling loss. Verify component weights and actual batch count.');
    if(sheet.component_id==='e08a0d11-ee85-5a69-85b0-6ade9e8cecd7')warnings.push('Estimated dough basis: confirm actual usable dough weight and dough consumption for the production batch.');
    if(['d24b66d1-a1f2-59a6-97f4-bef27eb724a3','b83f2233-25d6-59b4-8d6d-f500436d2ab2'].includes(sheet.component_id)&&rows.some(x=>x.code==='P3073'&&Number(x.qty)>0))warnings.push('Dietary review required: the current house-made dough contains Special Lard with pork lard (P3073). Do not represent this formulation as vegetarian until an animal-fat-free recipe is validated.');
