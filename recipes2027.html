@@ -10518,6 +10518,7 @@ function jcShrimpFillingWeight(){
  return sum/count;
 }
 function cellValue(sheet,row,col){
+ if(sheet?.component_id==='2a277004-4d2d-5ba2-94ca-e2590dec0334'&&Number(col)===6){if(Number(row)===5)return 'DOUGH ALLOCATION / FILLING BATCH (LB)';if(Number(row)===6)return jc264BeefDoughBatchLb(sheet)+' lb';}
  const frozen=jc261FrozenSpec(sheet);if(frozen&&sheet.component_id===frozen.fill&&isYield(sheet,row,col)){return jc262FillingCount(sheet,frozen,jc261FillingOz(sheet))??'';}
  if(sheet?.component_id==='c353f8e7-8450-5983-a49d-537e5df227dc'&&Number(row)===3&&Number(col)===6)return 'BATCH YIELD TARGET (QT)';
  if(sheet?.component_id==='19147dbe-d5b3-500c-8fdc-2bdebdd387f2'){
@@ -10917,7 +10918,7 @@ function fillingLine(sheet,src,row,servings,outputUnit){
 // COMPACT 261: observed frozen order mass, with a provisional 30% dough allocation.
 // No master ingredient quantities are overwritten. Recalculate target count from live filling inputs.
 const jc261FrozenSpecs=Object.freeze({
- 'c5c1f89e-d212-5f6d-801f-eaa1fc976bd6':{fill:'2a277004-4d2d-5ba2-94ca-e2590dec0334',pieces:6,oz:7,doughOz:3.853},
+ 'c5c1f89e-d212-5f6d-801f-eaa1fc976bd6':{fill:'2a277004-4d2d-5ba2-94ca-e2590dec0334',pieces:6,oz:7,defaultBatchDoughLb:58},
  'b1400339-c678-5491-905e-1c2d42be51c1':{fill:'dceab539-4783-59eb-9998-86666be3acb2',pieces:8,oz:8.9}
 });
 function jc261FrozenSpec(s){return jc261FrozenSpecs[s?.component_id]||Object.values(jc261FrozenSpecs).find(x=>x.fill===s?.component_id);}
@@ -10942,14 +10943,19 @@ function jc262FillingCount(fill,spec,mass){
  if(fill.component_id==='2a277004-4d2d-5ba2-94ca-e2590dec0334')return 1400;
  return mass>0?Math.max(1,Math.round(mass/(spec.oz*.7/spec.pieces))):null;
 }
+function jc264BeefDoughBatchLb(fill){
+ const stored=A.drafts.get(fill.component_id)||A.published.get(fill.component_id),raw=stored?.cells?.['6:6'];
+ const m=String(raw??'').trim().match(/^(\d+(?:\.\d+)?)\s*(?:lb|lbs)?$/i);
+ return m&&Number(m[1])>0?Number(m[1]):jc261FrozenSpec(fill).defaultBatchDoughLb;
+}
 function jc261Plan(s,spec=jc261FrozenSpec(s)){
  if(!spec)return null;
  const all=bridge()?.getLibrary()?.sheets||[],fill=s.component_id===spec.fill?s:all.find(x=>x.component_id===spec.fill&&x.file===s.file)||all.find(x=>x.component_id===spec.fill);
  if(!fill)return null;
  const mass=jc261FillingOz(fill);if(!(mass>0))return null;
  const count=jc262FillingCount(fill,spec,mass);if(!(count>0))return null;
- // A yield edit changes filling allocation, not the approved dough portion or master recipe.
- const fillPerPiece=mass/count,doughPerPiece=(spec.doughOz??spec.oz*.3)/spec.pieces;
+ // Beef dough and filling both use the live production count; Small Juicy retains its portion standard.
+ const fillPerPiece=mass/count,doughPerPiece=spec.defaultBatchDoughLb?jc264BeefDoughBatchLb(fill)*16/count:spec.oz*.3/spec.pieces;
  return {count,mass,fillPerPiece,doughPerPiece};
 }
 function jc261DoughLine(s,row,servings){
@@ -12736,6 +12742,7 @@ function scaledBatchDraft(sheet,to){
  return obj;
 }
 async function setCell(sheet,row,col,value){
+ if(sheet?.component_id==='2a277004-4d2d-5ba2-94ca-e2590dec0334'&&Number(row)===6&&Number(col)===6){const m=String(value??'').trim().match(/^(\d+(?:\.\d+)?)\s*(?:lb|lbs)?$/i),n=m?Number(m[1]):0;if(!Number.isFinite(n)||n<=0)throw Error('Enter a positive dough allocation weight in lb.');const d=currentDraft(sheet);d.cells['6:6']=n+' lb';await save(sheet,d);return true;}
  const frozen=jc261FrozenSpec(sheet);
  if(frozen&&sheet.component_id===frozen.fill&&isYield(sheet,row,col)){
   const m=String(value??'').replace(/,/g,'').trim().match(/^(\d+)\s*(?:dumplings?|pcs?|pieces?)?$/i),n=m?Number(m[1]):0;
@@ -13255,8 +13262,8 @@ window.JCRecipeAdvanced={
    let y=null;try{y=measuredYield(sheet);}catch(e){}
    if(y?.estimated)warnings.push('Selected worksheet uses a target rather than measured output yield');
    if(['c5c1f89e-d212-5f6d-801f-eaa1fc976bd6','2a277004-4d2d-5ba2-94ca-e2590dec0334'].includes(sheet.component_id))warnings.push('Estimated production target: recipe yield is not a measured full-batch sellable count. Match actual production counts to the quantities of filling and dough consumed; daily piece totals alone do not establish batch yield. Archived kitchen recipe lists 4 oz each of green onion and ginger versus current master 1 lb each. Current master retained.');
-   if(jc261FrozenSpecs[sheet.component_id]){const spec=jc261FrozenSpecs[sheet.component_id],mass=direct.reduce((sum,x)=>{const q=Number(x.q),u=String(x.unit||'').toLowerCase();return sum+(/^(lb|lbs)$/.test(u)?q*16:u==='oz'?q:NaN);},0);if(!Number.isFinite(mass)||Math.abs(mass-spec.oz)>0.01)warnings.push('Estimated production target: calculated ingredient input mass differs from observed frozen order weight. Check actual usable filling yield and production losses; costing uses the saved piece count without altering dough allocation.');}
-   if(jc261FrozenSpec(sheet))warnings.push('Estimated production target: observed frozen order weight '+jc261FrozenSpec(sheet).oz+' oz / '+jc261FrozenSpec(sheet).pieces+' pieces. Dough is fixed at the current recipe standard of '+(jc261FrozenSpec(sheet).doughOz??jc261FrozenSpec(sheet).oz*.3).toFixed(3)+' oz per order; filling allocation follows the editable piece count. Ingredient input mass may differ from finished weight due to unmeasured loss. Verify usable filling mass and actual batch count.');
+   if(jc261FrozenSpecs[sheet.component_id]){const spec=jc261FrozenSpecs[sheet.component_id],mass=direct.reduce((sum,x)=>{const q=Number(x.q),u=String(x.unit||'').toLowerCase();return sum+(/^(lb|lbs)$/.test(u)?q*16:u==='oz'?q:NaN);},0);if(!Number.isFinite(mass)||Math.abs(mass-spec.oz)>0.01)warnings.push('Estimated production target: calculated ingredient input mass differs from observed frozen order weight. Check actual usable filling yield and production losses; costing uses the saved piece count using the current dough allocation rule.');}
+   if(jc261FrozenSpec(sheet))warnings.push('Estimated production target: observed frozen order weight '+jc261FrozenSpec(sheet).oz+' oz / '+jc261FrozenSpec(sheet).pieces+' pieces. Dough and filling follow the current recipe allocation rules and editable piece count. Beef dough uses the planned batch allocation divided by the live filling yield; Small Juicy uses its portion standard. Ingredient input mass may differ from finished weight due to unmeasured loss. Verify usable filling mass and actual batch count.');
    if(sheet.component_id==='e08a0d11-ee85-5a69-85b0-6ade9e8cecd7')warnings.push('Estimated dough basis: confirm actual usable dough weight and dough consumption for the production batch.');
    if(['d24b66d1-a1f2-59a6-97f4-bef27eb724a3','b83f2233-25d6-59b4-8d6d-f500436d2ab2'].includes(sheet.component_id)&&rows.some(x=>x.code==='P3073'&&Number(x.qty)>0))warnings.push('Dietary review required: the current house-made dough contains Special Lard with pork lard (P3073). Do not represent this formulation as vegetarian until an animal-fat-free recipe is validated.');
    return {rows,preparations:b.nodes,warnings:[...new Set(warnings)],yield:y,rawYield:String(cellValue(sheet,yieldAddress(sheet).row,yieldAddress(sheet).col)||sheet.yield||'')};
@@ -13314,7 +13321,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=263;
+const JC_COMPACT_BUILD=264;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
