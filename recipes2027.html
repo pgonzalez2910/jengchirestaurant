@@ -13296,19 +13296,19 @@ function jc252BeefProductionAudit(sheet,lines){
 function jc243BeefOrderAudit(sheet,direct){
  if(sheet?.component_id!=='c5c1f89e-d212-5f6d-801f-eaa1fc976bd6')return [];
  const all=bridge()?.getLibrary()?.sheets||[],src=all.find(x=>x.component_id==='2a277004-4d2d-5ba2-94ca-e2590dec0334'&&x.file===sheet.file);
- if(!src)return ['Beef Juicy six-piece reconciliation: filling master unavailable'];
- const pieces=yieldValue(sheet),batch=yieldValue(src);
- if(pieces!==6||!Number.isInteger(batch)||batch<=0)return ['Beef Juicy six-piece reconciliation: order must be 6 pieces and filling yield must be a positive piece count'];
+ if(!src)return ['Beef Juicy serving reconciliation: filling master unavailable'];
+ const pieces=yieldValue(sheet),batch=yieldValue(src),expectedPieces=sheet.variantServing===3?3:6;
+ if(pieces!==expectedPieces||!Number.isInteger(batch)||batch<=0)return ['Beef Juicy serving reconciliation: order size must match the registered serving and filling yield must be a positive piece count'];
  const expected=liveIngredientLines(src),codes=[...new Set(expected.map(x=>x.code))],warnings=[];
- if(!expected.length)return ['Beef Juicy six-piece reconciliation: filling master has no ingredients'];
+ if(!expected.length)return ['Beef Juicy serving reconciliation: filling master has no ingredients'];
  for(const code of codes){
   const inputs=expected.filter(x=>x.code===code),matches=direct.filter(x=>x.code===code),unit=inputs[0].unit;
   const sum=lines=>{let total=0;for(const x of lines){const q=Number(x.q);const v=x.unit===unit?{quantity:q}:groupConvert(q,x.unit,unit,x.name);if(!v||!Number.isFinite(v.quantity))return null;total+=v.quantity;}return total;};
-  const a=sum(inputs),b=sum(matches),wanted=a===null?null:a*6/batch;
-  if(wanted===null||b===null||Math.abs(b-wanted)>Math.max(0.00001,Math.abs(wanted)*0.0001))warnings.push('Beef Juicy six-piece reconciliation: '+inputs[0].name+' differs from the live filling batch allocation; review serving linkage');
+  const a=sum(inputs),b=sum(matches),wanted=a===null?null:a*pieces/batch;
+  if(wanted===null||b===null||Math.abs(b-wanted)>Math.max(0.00001,Math.abs(wanted)*0.0001))warnings.push('Beef Juicy serving reconciliation: '+inputs[0].name+' differs from the live filling batch allocation; review serving linkage');
  }
  const dough=direct.filter(x=>x.code==='DD-INTERNAL');
- if(dough.length!==1||dough[0].unit!=='oz'||Math.abs(Number(dough[0].q)-jc261DoughLine(sheet,10,6).q)>0.000001||!Number.isFinite(Number(dough[0].q)))warnings.push('Beef Juicy six-piece reconciliation: dough must equal the current six-dumpling dough portion standard');
+ if(dough.length!==1||dough[0].unit!=='oz'||Math.abs(Number(dough[0].q)-jc261DoughLine(sheet,10,pieces).q)>0.000001||!Number.isFinite(Number(dough[0].q)))warnings.push('Beef Juicy serving reconciliation: dough must equal the current linked dough portion standard');
  return warnings;
 }
 function jc244BeefDependencyAudit(nodes){
@@ -13317,7 +13317,7 @@ function jc244BeefDependencyAudit(nodes){
  const dough=root('DD-INTERNAL'),jelly=root('BSJ-INTERNAL'),celery=root('CELERY-PREP-INTERNAL'),warnings=[];
  if(!dough||!nodes.some(n=>n.code==='SL-INTERNAL'&&n.parentKey===dough.key&&valid(n)))warnings.push('Beef Juicy dependency: Special Lard must resolve within White Dough');
  if(!jelly||!nodes.some(n=>n.code==='BTG-INTERNAL'&&n.parentKey===jelly.key&&valid(n)))warnings.push('Beef Juicy dependency: Beef Trimming Grease must resolve within Beef Stock Jelly');
- if(!celery)warnings.push('Beef Juicy dependency: Boiled Celery Prep must resolve in the six-piece order');
+ if(!celery)warnings.push('Beef Juicy dependency: Boiled Celery Prep must resolve in the selected order');
  return warnings;
 }
 window.JCRecipeAdvanced={
@@ -13442,7 +13442,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=283;
+const JC_COMPACT_BUILD=284;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -14140,10 +14140,17 @@ function jcBangBangOrderYield(sheet,d){
  const countMatches=Number(d.yield?.q)===spec.pieces&&jcCostUnit(d.yield?.unit)==='each';
  return rawMatches||countMatches?{q:1,unit:'portions',note:'1 order = '+spec.pieces+' pieces (Toast sale unit)'}:null;
 }
+// COMPACT 284: registered secret-menu portions share production masters, never the regular order's selling price.
+function jc284DumplingSpec(sheet){
+ const master=jc231Dumplings[sheet?.component_id];
+ if(!master)return undefined;
+ if(sheet.variantServing===3)return {...master,pieces:3,toast:sheet.name,secret:true};
+ return master;
+}
 function jcCostYield(sheet,d){const id=sheet?.component_id;
  const shrimpOrder=jcBangBangOrderYield(sheet,d);if(shrimpOrder)return shrimpOrder;
  const bowl=jc279SingleBowlYield(sheet,d);if(bowl)return bowl;
- const orderPieces=jc231Dumplings[id]?.pieces;
+ const orderPieces=jc284DumplingSpec(sheet)?.pieces;
  if(orderPieces){const raw=String(d.rawYield||'').trim(),m=raw.match(/^(\d+)(?:\.0+)?\s*(?:pcs?|pieces?|dumplings?)?$/i);if(m&&Number(m[1])===orderPieces)return {q:1,unit:'portions',note:'1 order = '+orderPieces+' dumplings (source worksheet)'};if(m&&Number(m[1])>0)return {q:Number(m[1]),unit:'pieces',note:'Changed piece count — confirm selling unit before comparing to Toast'};return null;}
  const almond=jcCostAlmondYield(sheet,d.rawYield);if(almond)return almond;if(id==='430f8e78-e09f-4d0a-a795-512935abc813')return {q:1,unit:'portions',note:'1 order = 5 pieces (source worksheet)'};const raw=String(d.rawYield||'').trim(),p=raw.match(/^(\d+(?:\.\d+)?)\s*(?:portions?|orders?|servings?)\s*$/i);if(p&&Number(p[1])>0&&(!d.yield||jcCostUnit(d.yield.unit)==='each'||jcCostUnit(d.yield.unit)==='portion'))return {q:Number(p[1]),unit:'portions'};if(d.yield?.q>0)return d.yield;if(id==='5733678e-21a4-5abf-82ee-b3531bba0d94'&&/^\d+$/.test(raw)&&Number(raw)>0)return {q:Number(raw),unit:'pieces',note:'Production pieces, not sellable orders'};return null;}
 // Market fallback only for incompatible celery count purchases; preserve saved vendor records.
@@ -14272,7 +14279,7 @@ function jcCostClear(c){const lib=bridge()?.getLibrary(),rev=window.JCRecipeAdva
 /* Toast selling prices are separate from purchased ingredient prices. */
 const jcToastKey=s=>String(s||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 function jcToastUnit(s){const k=jcToastKey(s);if(/^(portion|portions|serving|servings|slice|slices|order|orders)$/.test(k))return 'portion';if(/^(each|ea|pc|pcs|piece|pieces|cookie|cookies|large cookie|large cookies|puff|puffs|eclair|eclairs|macaron|macarons)$/.test(k))return 'each';if(/^(bag|bags)$/.test(k))return 'bag';if(/^(pack|packs|10 pk)$/.test(k))return 'pack';return '';}
-function jcToastCandidates(c,z){if(c.mode!=='existing'||!z?.r)return [];const dumpling=jc231Dumplings[z.x?.main?.component_id];const names=new Set(dumpling?[jcToastKey(dumpling.toast)]:[jcToastKey(z.r.name),jcToastKey(jcMenuName(z.r))]);const spec=jcSpecialPieceOrderSpec(z.x?.main);if(spec)names.add(jcToastKey(spec.toast));return c.toastPrices.filter(p=>names.has(jcToastKey(p.recipe_name)));}
+function jcToastCandidates(c,z){if(c.mode!=='existing'||!z?.r)return [];const dumpling=jc284DumplingSpec(z.x?.main);if(dumpling?.secret){const names=new Set([jcToastKey(z.r.name),jcToastKey(jcMenuName(z.r))]);return c.toastPrices.filter(p=>names.has(jcToastKey(p.recipe_name))||names.has(jcToastKey(p.item_name)));}const names=new Set(dumpling?[jcToastKey(dumpling.toast)]:[jcToastKey(z.r.name),jcToastKey(jcMenuName(z.r))]);const spec=jcSpecialPieceOrderSpec(z.x?.main);if(spec)names.add(jcToastKey(spec.toast));return c.toastPrices.filter(p=>names.has(jcToastKey(p.recipe_name)));}
 function jc228SoupSize(z,active){if(!z||!active||active.soupFraction||z.r.menu_category!=='Soups')return null;const label=jcToastKey(active.sheet||active.name);return /^(small|medium|large)(?: (?:soup|portion|\d+(?: \d+)? fl oz))?$/.exec(label)?.[1]||null;}
 function jc228ServingYield(z,active,y){const size=jc228SoupSize(z,active);if(!size||!y||!(y.q>0))return y;const oz=active.soupOz||jcCostConvert(y.q,y.unit,'fl oz','');if(!(oz>0)||(!active.soupOz&&Math.abs(oz-({small:8,medium:16,large:32}[size]))>1e-8))return y;return {...y,q:1,unit:'portions',note:'1 '+size+' order = '+oz+' fl oz'};}
 function jcToastIsSaleSheet(z,active){if(!z||!active||active.soupFraction)return false;const label=jcToastKey(active.sheet||active.name);return active.id===z.x.main.id||!!jc228SoupSize(z,active)||/^(one|per|single)\b/.test(label)||/\b(per slice|per portion|per serving|cookie bag|10 pk)\b/.test(label);}
@@ -14539,7 +14546,7 @@ function jcExistingMobileCost(c,t,ctx,recipes,cats,ui){
  const managementTarget=jcCN(c.target)>5&&jcCN(c.target)<=95?jcCN(c.target):25,performance=jcCostPerformance(fp.percent,quality),flag=(level,label)=>'<span class="jc214-flag '+level+'"><span aria-hidden="true"></span>'+H(label)+'</span>';
  const kpi=(label,value,note,cls='')=>'<div class="jc228-kpi '+cls+'"><span>'+H(label)+'</span><strong>'+H(value)+'</strong><small>'+H(note)+'</small></div>';
  const options=jc237CanonicalTabs(ctx.x.sheets.filter(sh=>sh?.id&&!/^(database\d*|lookup lists|lookups|product match)$/i.test(String(sh.sheet||''))),sourceSheets(),ctx.x.main);
- const currentName=selected.sheet||selected.name||'',production=!sale;const dumpling=jc231Dumplings[selected.component_id],orderPieces=dumpling&&jcToastUnit(unit)==='portion'&&Number(c.yield)===1?dumpling.pieces:null;
+ const currentName=selected.sheet||selected.name||'',production=!sale;const dumpling=jc284DumplingSpec(selected),orderPieces=dumpling&&jcToastUnit(unit)==='portion'&&Number(c.yield)===1?dumpling.pieces:null;
  const fillingSpec=Object.values(jc231Dumplings).find(d=>d.filling===selected.component_id),fillingPieces=fillingSpec&&jcCostUnit(unit)==='each'&&Number.isInteger(t.output)&&t.output>0?t.output:null;
  const orderSizeMismatch=!!dumpling&&!orderPieces;
  const basis=orderPieces?'1 order = '+orderPieces+' dumplings':selected.soupOz&&!selected.soupFraction?currentName+' · '+selected.soupOz+' fl oz':currentName+(c.yieldNote?' · '+c.yieldNote:'');
@@ -14553,7 +14560,7 @@ function jcExistingMobileCost(c,t,ctx,recipes,cats,ui){
  const mainView=production?{...c,...jc237TabSnapshot(c,ctx,ctx.x.main),sheet:ctx.x.main.id,factor:'1',selling:'',sellingEdited:false,sellingSource:''}:c;
  if(production)jcToastApply(mainView,ctx);
  const mainTotals=production?jcCostTotals(mainView):t,mainFood=priced&&mainTotals.complete?mainTotals.per:null,mainPrice=jcCN(mainView.selling),mainMetrics=jcFoodMetrics(mainPrice,mainFood),mainQuality=production?jcCostQuality(mainView,mainTotals):quality,mainPerformance=jcCostPerformance(mainMetrics.percent,mainQuality);
- const mainSpec=jc231Dumplings[ctx.x.main.component_id],mainOrderPieces=mainSpec&&jcToastUnit(mainView.unit)==='portion'&&Number(mainView.yield)===1?mainSpec.pieces:null;
+ const mainSpec=jc284DumplingSpec(ctx.x.main),mainOrderPieces=mainSpec&&jcToastUnit(mainView.unit)==='portion'&&Number(mainView.yield)===1?mainSpec.pieces:null;
  const finishedPieceCost=mainOrderPieces&&mainFood!==null?mainFood/mainOrderPieces:null;
  const productionKpis=productionKpisBase+(fillingPieces?kpi('Finished cost per dumpling',finishedPieceCost!==null?M(finishedPieceCost):'Pending',finishedPieceCost!==null?'Includes dough and all assembly ingredients · '+M(finishedPieceCost*fillingPieces)+' estimated finished batch':'Complete serving cost required','jc228-cost'):productionPortion!==null?kpi('Cost per 8 oz serving',M(productionPortion),Q(Math.floor(productionOz/8))+' full servings'):kpi('Costing basis',est?'Estimated':'Calculated','No retail price required'));
  const headlineBasis=production?(mainOrderPieces?'1 order · '+mainOrderPieces+' dumplings':mainView.unit?'Per '+(jcToastUnit(mainView.unit)==='portion'?'order':mainView.unit):'Main dish'):basis;
