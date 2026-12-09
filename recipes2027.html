@@ -13498,7 +13498,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=348;
+const JC_COMPACT_BUILD=349;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -13793,6 +13793,56 @@ function jc347LiveCost(c,o,policy){
  return {cost:complete?known:null,known,note:complete?'Provisional · live ingredient costs':([...issues,missing?missing+' unpriced lines':'',!h.complete?'Unresolved preparation allocation':''].filter(Boolean).join('; ')||'Allocation requires review')};
  }catch(e){return {cost:null,known:null,note:String(e.message||e)};}
 }
+// COMPACT 349: derive selected package cost from current shared recipe costs; never require manual dollars.
+function jc349DishKey(v){const k=jcToastKey(v);return ({'stir fried string beans':'stir fried string bean','shredded dried tofu with shiitake mushrooms':'dried tofu with shiitake mushrooms','steam rice':'steamed rice','steamed rice 8 oz':'steamed rice'})[k]||k;}
+function jc349IsPan(g){return ['Entrées','Fried Rice or Fried Noodle','Steamed Rice'].includes(g);}
+function jc349GroupOptions(cfg,g){return (g.options||[]).filter(o=>o.component_id&&!o.conditional).map(o=>({...o,group:g.name,group_quantity:g.quantity,pan_unit:g.unit}));}
+function jc349SelectedCost(c,offer,ui){
+ const policy=jc347Policy(),empty={cost:null,markup:'<div class="jcc-footer">Choose a catering offering to calculate its live ingredient cost.</div>'};
+ if(!offer||!policy)return empty;
+ const {input,label,select}=ui,unit=String(offer.sale_unit||''),name=String(offer.recipe_name||''),selections=c.caterSelections||{},issues=[],parts=[];
+ const groupCost=(g,key,max,exact)=>{
+ const options=jc349GroupOptions(null,g),isPan=jc349IsPan(g.name),isCookie=g.name==='Cookies',cap=Number(max);
+ if(!options.length||!(cap>0)){issues.push(g.name+': linked recipe missing');return '<div class="jcc-warning">'+H(g.name+': linked recipe missing')+'</div>';}
+ let sum=0,seen=false,invalid=false,missing=false;
+ const rows=options.map(o=>{
+ const k=key+'-'+o.key,stored=selections[k],fixed=options.length===1&&exact&&!g.optional,q=stored==null?(fixed?String(cap):''):String(stored),n=q===''?0:Number(q);
+ if(q!=='')seen=true;
+ if(!Number.isInteger(n)||n<0||n>cap){invalid=true;return label(o.name,input('caterQty:'+k,q,'0','number','min="0" max="'+cap+'" step="1"'));}
+ sum+=n;
+ let value=null;if(n>0){const z=jc347LiveCost(c,o,policy),base=isPan?1:isCookie?12:Number(o.group_quantity);if(z.cost===null||!(base>0)){missing=true;issues.push(o.name+': '+z.note);}else{value=z.cost*n/base;parts.push(value);}}
+ return label(o.name+(value!==null?' · '+jcCM(value):''),input('caterQty:'+k,q,'0','number','min="0" max="'+cap+'" step="1"'+(fixed?' readonly':'')));
+ }).join('');
+ if(invalid||sum>cap||(exact&&sum!==cap)||(!seen&&!g.optional)){issues.push(g.name+': '+(exact?'select exactly ':'select up to ')+cap);}
+ if(g.optional&&!seen)issues.push(g.name+': enter 0 to exclude or the selected quantity');
+ return '<section class="jcc-panel" style="margin:10px 0"><div class="jcc-panel-head"><div><h2>'+H(g.name)+'</h2><p>'+H('Selected '+sum+' / '+cap+' '+(isPan?(g.unit==='full pan'?'full pans':'half pans'):'pieces')+(g.optional?' · optional':'')+(exact?' · required total':' · maximum'))+'</p></div></div><div class="jcc-controls">'+rows+'</div></section>';
+ };
+ let markup='';
+ if(/^package /i.test(unit)){
+ const r=cache.recipes.find(r=>r.name===name&&/^c4702027-0000-4000-8000-00000000000[1-9]$/.test(r.id)),cfg=jcPackageConfig(r);
+ if(!cfg||cfg.baseMissing||cfg.partial)return {cost:null,markup:'<div class="jcc-warning">Package configuration is incomplete.</div>'};
+ markup=cfg.groups.map((g,i)=>groupCost(g,'package'+i,Number(g.quantity)*(g.unit==='dozen'?12:1),!g.optional&&!g.max)).join('');
+ }else if(/12 cookies/i.test(unit)){
+ const cfg=jcPackageConfig({id:'c4702027-0000-4000-8000-000000000007'}),g=cfg?.groups.find(g=>g.name==='Cookies');
+ if(!g)return empty;
+ markup=groupCost({...g,quantity:1},'cookies',12,true);
+ }else if(/^catering \d+ pcs$/i.test(unit)){
+ const n=Number(unit.match(/\d+/)[0]),groups=[7,8,9].flatMap(i=>{const cfg=jcPackageConfig({id:'c4702027-0000-4000-8000-00000000000'+i});return (cfg?.groups||[]).filter(g=>g.unit==='pieces');});
+ const g=groups.find(g=>Number(g.quantity)===n&&(/egg rolls/i.test(name)?g.name==='Egg Rolls':g.name==='Pork Wonton in Hot Spicy Sauce'));
+ const o=g&&jc349GroupOptions(null,g).find(o=>/egg rolls/i.test(name)?o.key===(/\bPE\b/.test(name)?'egg-p':'egg-v'):o.key==='wonton');
+ if(!o)return {cost:null,markup:'<div class="jcc-warning">Exact piece-count recipe is not linked.</div>'};
+ const z=jc347LiveCost(c,o,policy);if(z.cost===null)issues.push(z.note);else parts.push(z.cost);
+ markup='<div class="jcc-footer">'+H(o.name+' · '+n+' pieces · linked recipe')+'</div>';
+ }else if(/^catering/i.test(unit)){
+ const r=jcIndividualRecipes().find(r=>jc349DishKey(r.name)===jc349DishKey(name)&&jc349IsPan(r.individual_group));
+ if(!r)return {cost:null,markup:'<div class="jcc-warning">No exact linked catering recipe.</div>'};
+ const pan=c.caterPan||'',o={...r.individual_option,group:r.individual_group,group_quantity:1,pan_unit:'half pan'};
+ const z=jc347LiveCost(c,o,policy);
+ markup='<div class="jcc-controls">'+label('Selling unit for scenario',select('caterPan',[['','Choose pan size…'],['half','Half Medium Pan · 5 lb target'],['full','Full Medium Pan · 10 lb target']],pan))+'</div><div class="jcc-footer">Toast size is unconfirmed; this is a scenario, not a verified selling-unit mapping.</div>';
+ if(!['half','full'].includes(pan))issues.push('Choose the pan size for this price');else if(z.cost===null)issues.push(z.note);else parts.push(z.cost*(pan==='full'?2:1));
+ }else return empty;
+ return {cost:issues.length||!parts.length?null:parts.reduce((a,b)=>a+b,0),markup:markup+(issues.length?'<div class="jcc-warning" style="margin:12px">'+H([...new Set(issues)].join(' · '))+'</div>':'<div class="jcc-footer">Automatically calculated from selected quantities and current ingredient costs. Provisional yields and oil allocations remain identified.</div>')};
+}
 function jc347CateringRegister(c){
  const cfg=jcPackageConfig({id:'c4702027-0000-4000-8000-000000000004'}),policy=jc347Policy(),items=[];
  if(!cfg||!policy)return '<div class="jcc-warning">Catering costing policy or recipe data is not loaded.</div>';
@@ -13809,7 +13859,7 @@ function jc347CateringRegister(c){
  return (matches.length?matches:[null]).map(match=>{const p=match?Number(match.selling_price):null;
  return '<tr><td><strong>'+H(o.name)+'</strong><small>'+H((pan?'Half Medium Pan · 5 lb provisional':g==='Cookies'?'12 pieces':String(o.group_quantity)+' pieces')+(match&&/group [AB]/i.test(match.sale_unit)?' · '+match.sale_unit.match(/group [AB]/i)[0]:''))+'</small></td><td class="num">'+H(money(p))+'</td><td class="num">'+H(money(z.cost))+'</td><td class="num">'+H(pct(z.cost,p))+'</td><td class="num">'+H(pan?pct(z.cost===null?null:z.cost*2,p):'—')+'</td><td><small>'+H(z.note+(z.cost===null&&z.known!==null?' · Known subtotal '+money(z.known):'')+(pan?' · Toast size not confirmed':'')+(!match?' · No exact selling price':'')+(g==='Cookies'?' · Assortment price scenario':''))+'</small></td></tr>';}).join('');
  }).join('')).join('');
- return '<section class="jcc-panel"><div class="jcc-panel-head"><div><h2>Automatic Catering Food Cost Register</h2><p>Live recipe ingredients, shared yields and prices · COMPACT 348 · Management-approved provisional method</p></div></div><div class="jcc-warning" style="margin:12px">Pan prices are size-unconfirmed; percentage columns show alternatives, not confirmed margins. Oil allocations are provisional. Incomplete recipes never produce a final percentage. Conditional packages still require actual selections.</div><div class="jcc-scroll"><table><thead><tr><th>Dish</th><th>Registered price</th><th>Cost / half pan or listed count</th><th>FC % if price for half pan / count</th><th>FC % if price for full pan</th><th>Status</th></tr></thead><tbody>'+body+'</tbody></table></div></section>';
+ return '<section class="jcc-panel"><div class="jcc-panel-head"><div><h2>Automatic Catering Food Cost Register</h2><p>Live recipe ingredients, shared yields and prices · COMPACT 349 · Management-approved provisional method</p></div></div><div class="jcc-warning" style="margin:12px">Pan prices are size-unconfirmed; percentage columns show alternatives, not confirmed margins. Oil allocations are provisional. Incomplete recipes never produce a final percentage. Conditional packages still require actual selections.</div><div class="jcc-scroll"><table><thead><tr><th>Dish</th><th>Registered price</th><th>Cost / half pan or listed count</th><th>FC % if price for half pan / count</th><th>FC % if price for full pan</th><th>Status</th></tr></thead><tbody>'+body+'</tbody></table></div></section>';
 }
 function jcJadeContext(r){
  const cfg=jcPackageConfig(r),groups=cfg?.groups||[],all=groups.flatMap(g=>(g.options||[]).map(o=>({...o,group:g.name,pan_unit:g.unit,group_quantity:g.quantity,optional:g.optional,spec_status:g.spec_status,selection_rule:g.selection_rule,max:g.max})));
@@ -15112,7 +15162,7 @@ function jcCostPage(){
  if(c.priceError)html+='<div class="jcc-warning">'+H(c.priceError)+'</div>';if(c.priceLoading)html+='<div class="jcc-footer">Loading product cost register…</div>';
  if(!jcFullDataReady){const chosen=recipes.find(r=>r.id===c.recipe);const pending='<section class="jc212-panel" aria-live="polite"><div class="jc223-sync"><i class="fa-solid '+(jcFullDataError?'fa-triangle-exclamation':'fa-circle-notch fa-spin')+'" aria-hidden="true"></i><div><b>'+H(jcFullDataError?'Recipe synchronization failed':chosen?'Loading '+jcMenuName(chosen):'Recipe data is synchronizing')+'</b><p id="jc223-sync-status">'+H(jcFullDataError?jcFullDataError:jc223Progress)+'</p><small>Prices and margins appear only after source verification.</small></div></div>'+(jcFullDataError?btn('retry-sync','Retry synchronization','fa-rotate'): '')+'</section>';return html+(c.mode==='existing'?jc217Picker(c,recipes):'')+pending+'</section>';}
  if(c.mode==='existing')return html+jcExistingMobileCost(c,t,ctx,recipes,cats,{select,input,label,btn})+'</section>';
- if(c.mode==='catering'){const offers=c.toastPrices.filter(p=>/^(catering|package )|assortment unconfirmed/i.test(p.sale_unit||'')),offer=offers.find(p=>p.item_name===c.caterOffer),price=offer?Number(offer.selling_price):null;html+='<section class="jcc-panel"><div class="jcc-panel-head"><h2>Catering selling price scenario</h2><span class="jcc-pill">MANUAL COST INPUT</span></div><div class="jcc-controls">'+label('Catering offering',select('caterOffer',[['','Select catering offering…'],...offers.map(p=>[p.item_name,p.item_name+' — '+jcCM(Number(p.selling_price))])],c.caterOffer))+metric('Toast selling price',jcCM(price??NaN),offer?.sale_unit||'Select an offering')+label('Total ingredients per offering ($)',input('caterFood',c.caterFood,'Enter calculated cost of selected package or tray','number','min="0" step="0.001"'))+'</div><div class="jcc-footer">Enter the ingredient cost for the actual selected package, tray or piece count. Group A/B pan sizes and conditional package choices are not automatically costed. Do not use a regular portion cost as a catering total.</div></section>';return html+foodPanel(price,c.caterFood,'catering offering',true,true)+jc347CateringRegister(c)+'</section>';}
+ if(c.mode==='catering'){const offers=c.toastPrices.filter(p=>/^(catering|package )|assortment unconfirmed/i.test(p.sale_unit||'')),offer=offers.find(p=>p.item_name===c.caterOffer),price=offer?Number(offer.selling_price):null,z=jc349SelectedCost(c,offer,{input,label,select});html+='<section class="jcc-panel"><div class="jcc-panel-head"><h2>Automatic Catering Cost Calculator</h2><span class="jcc-pill">LIVE RECIPE COST</span></div><div class="jcc-controls">'+label('Catering offering',select('caterOffer',[['','Select catering offering…'],...offers.map(p=>[p.item_name,p.item_name+' — '+jcCM(Number(p.selling_price))])],c.caterOffer))+metric('Toast selling price',jcCM(price??NaN),offer?.sale_unit||'Select an offering')+metric('Calculated ingredient cost',z.cost===null?'—':jcCM(z.cost),'Actual selected quantities')+'</div>'+z.markup+'</section>';return html+foodPanel(price,z.cost,'selected catering offering',true,true)+jc347CateringRegister(c)+'</section>';}
  if(c.mode==='prices'){
  const p=c.priceDraft||c.prices.get(c.priceCode)||{amount:'',pack:'',unit:'lb',usable:'100',source:'',date:''},opts=[['','Select product…'],...products.map(p=>[p.ct_code,p.ct_code+' | '+p.canonical_name])];if(c.priceCode&&!opts.some(x=>x[0]===c.priceCode))opts.push([c.priceCode,c.priceCode+' | Prepared / unresolved product']);
  html+='<div class="jcc-kpis">'+metric('Catalog products',String(products.length),'Non-internal catalog entries')+metric('Product price records',String(c.prices.size),'Saved cost master')+metric('Invoice prices',String([...c.prices.values()].filter(x=>x.price_type==='invoice').length),'Documented purchasing costs')+metric('Market / manual prices',String([...c.prices.values()].filter(x=>x.price_type!=='invoice').length),'Reference or override')+'</div><section class="jcc-panel"><div class="jcc-panel-head"><h2>Purchase package economics</h2><span class="jcc-pill">SOURCE REQUIRED</span></div><div class="jcc-controls">'+label('Search product name or CT code',jcCostPicker('price',c.priceCode,products.find(x=>x.ct_code===c.priceCode)?.canonical_name))+label('Package cost ($)',input('p-amount',p.amount,'0.00','number','min="0" step="any"'))+label('Package quantity',input('p-pack',p.pack,'e.g. 50','number','min="0" step="any"'))+label('Package measurement',select('p-unit',jcCU.map(u=>[u,u]),p.unit))+label('Usable recovery (%) — avoid double trim loss',input('p-usable',p.usable,'100','number','min="0" max="100" step="any"'))+label('Vendor / invoice reference',input('p-source',p.source,'Source reference'))+label('Reference date',input('p-date',p.date,'','date'))+'</div><div class="jcc-footer">'+(owner()?btn('saveprice','Save product price','fa-check',true)+' '+btn('clearprice','Remove price','fa-trash'):'Read-only price register')+' '+btn('back','Return to costing','fa-arrow-left')+'</div></section><section class="jcc-panel"><div class="jcc-panel-head"><h2>Product cost register</h2><span>'+c.prices.size+' records</span></div><div class="jcc-scroll"><table class="jcc-register-table"><thead><tr><th>CT code</th><th>Package cost</th><th>Quantity</th><th>Recovery</th><th>Cost / usable unit</th><th>Price updated</th></tr></thead><tbody>'+[...c.prices].map(([k,p])=>'<tr><td><strong>'+H(k)+'</strong><small>'+H(products.find(x=>x.ct_code===k)?.canonical_name||k)+'</small></td><td>'+jcCM(Number(p.amount))+'</td><td>'+H(p.pack+' '+p.unit)+'</td><td>'+H(p.usable)+'%</td><td>'+jc231Rates(p,k,true).map(H).join(' · ')+'</td><td>'+H(p.date||'—')+'</td></tr>').join('')+'</tbody></table></div>'+(!c.prices.size?'<div class="jcc-ghost">No saved product prices available.</div>':'')+'</section>';return html+'</section>';
@@ -15145,8 +15195,9 @@ function jcCostChange(t){const c=jcCostSession(),f=t.dataset.costField,v=t.value
  else if(f==='recipe'){c.recipe=v;c.sheet='';jcCostLoad(c);}
  else if(f==='sheet'){c.sheet=v;jcCostLoad(c);}
  else if(f==='batchSheet'){const z=jcCostCtx(c),sheet=z?.x?.sheets?.find(s=>s.id===v&&s.id!==c.sheet);jcCostReadBatch(c,z,sheet,false);}
- else if(f==='caterOffer'){c.caterOffer=v;c.caterFood='';}
- else if(f==='caterFood'){c[f]=v;}
+ else if(f==='caterOffer'){c.caterOffer=v;c.caterFood='';c.caterSelections={};c.caterPan='';}
+ else if(f==='caterPan'){c.caterPan=v;}
+ else if(f.startsWith('caterQty:')){c.caterSelections={...(c.caterSelections||{}),[f.slice(9)]:v};}
  else if(['name','yield','unit','selling','target','factor'].includes(f)){c[f]=v;if(f==='selling'){c.sellingEdited=true;c.sellingSource='';}if(f==='unit'&&!c.sellingEdited){c.selling='';c.sellingSource='';jcToastApply(c);}}
  render();
 }
