@@ -7031,7 +7031,21 @@ async function bsyncSelected(inputFiles){
  zone.addEventListener('drop',e=>{e.preventDefault();zone.style.background='#f5f9fd';chosen(e.dataTransfer.files);});
 })();
 
+async function verifiedRecipeAdministrator(){
+ const cc=getClient();const {data:{user},error}=await cc.auth.getUser();if(error||!user)return null;
+ const [account,editor]=await Promise.all([cc.from('jc_recipe_library_accounts').select('username,active,access_role,is_recipe_owner').eq('auth_user_id',user.id).eq('active',true).eq('access_role','admin').maybeSingle(),cc.from('jc_recipe_library_editors').select('access_role').eq('user_id',user.id).eq('active',true).eq('access_role','admin').maybeSingle()]);
+ if(account.error||editor.error)throw Error('Unable to verify administrator access. Please try again.');
+ return account.data&&editor.data?account.data:null;
+}
 window.JCRecipeBridge={
+ getAdministratorAccount:verifiedRecipeAdministrator,
+ requestPasswordReset:username=>accountRequest({action:'request_reset',username:String(username||'').trim()}),
+ changeMyPassword:async password=>{
+  const account=await verifiedRecipeAdministrator();
+  if(!account)throw Error('Administrator authorization required.');
+  if(typeof password!=='string'||password.length<12||password.length>128)throw Error('Choose a password between 12 and 128 characters.');
+  return accountRequest({action:'set_password',username:account.username,password});
+ },
  async secureSignIn(username,password){
   if(!String(username||'').trim()||!password)throw Error('Enter your username and password.');
   const result=await accountRequest({action:'login',username:String(username).trim(),password});
@@ -7103,6 +7117,8 @@ try {
   loginClient.auth.onAuthStateChange((event)=>{
     if(event==='PASSWORD_RECOVERY') {
       $('jcLibRecoveryPanel').style.display='block';
+      window.JCRecipeRecoveryPending=true;
+      setTimeout(()=>window.JCRecipeCore?.showRecovery?.(),0);
       status('Recovery link confirmed. Enter a new password below.');
     }
     if(['SIGNED_IN','SIGNED_OUT','PASSWORD_RECOVERY'].includes(event)) {
@@ -13523,7 +13539,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=376;
+const JC_COMPACT_BUILD=377;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
@@ -15811,25 +15827,72 @@ function menuPage(){
 }
 
 
-function jcSecureAccountDialog(){
+function jcSecureAccountDialog(adminOnly=false){
  const existing=document.getElementById('jcSecureAccount');if(existing){existing.focus();return;}
  const d=document.createElement('dialog');d.id='jcSecureAccount';
  d.setAttribute('aria-labelledby','jcSecureTitle');
- d.innerHTML='<div class="jc-auth-brand">JENG CHI · RECIPEOS 2027</div><h2 id="jcSecureTitle">Secure sign in</h2><p>Use your existing Recipe Library account to access the complete authorized library.</p><form id="jcSecureForm"><label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="32"></label><label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label><label class="jc-auth-show"><input type="checkbox" name="show"> Show password</label><div id="jcSecureStatus" role="status" aria-live="polite"></div><div class="jc-auth-actions"><button type="button" data-close>Cancel</button><button type="submit">Sign in</button></div></form>';
+ d.innerHTML='<div class="jc-auth-brand">JENG CHI · RECIPEOS 2027</div><h2 id="jcSecureTitle">'+(adminOnly?'Administrator access':'Secure sign in')+'</h2><p>Use your existing RecipeOS username and password.</p><form id="jcSecureForm"><label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="32"></label><label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label><label class="jc-auth-show"><input type="checkbox" name="show"> Show password</label><div id="jcSecureStatus" role="status" aria-live="polite"></div><div class="jc-auth-actions jc-admin-auth-actions"><button type="button" data-reset>Forgot password?</button><button type="button" data-close>Cancel</button><button type="submit">Sign in</button></div></form>';
  document.body.appendChild(d);
  const form=d.querySelector('form'),status=d.querySelector('#jcSecureStatus'),submit=form.querySelector('[type=submit]'),close=form.querySelector('[data-close]');let busy=false;
  form.elements.show.onchange=()=>{form.elements.password.type=form.elements.show.checked?'text':'password';};
  close.onclick=()=>{if(!busy)d.close();};
+ const reset=form.querySelector('[data-reset]');
+ reset.onclick=async()=>{
+  if(busy)return;const username=form.elements.username.value.trim();if(!username){status.textContent='Enter your username first.';form.elements.username.focus();return;}
+  busy=true;submit.disabled=close.disabled=reset.disabled=true;status.textContent='Requesting secure password recovery…';
+  try{await bridge().requestPasswordReset(username);status.textContent='If your account supports recovery, a password-reset link has been requested. Check your registered inbox and spam folder.';}
+  catch(e){status.textContent='Unable to request recovery: '+(e.message||'Please try again.');}
+  finally{busy=false;submit.disabled=close.disabled=reset.disabled=false;}
+ };
  d.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
  d.addEventListener('close',()=>{form.elements.password.value='';d.remove();},{once:true});
  form.onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;submit.disabled=close.disabled=true;status.textContent='Signing in securely…';
-  try{const result=await bridge().secureSignIn(form.elements.username.value,form.elements.password.value);form.elements.password.value='';if(!result.authorized){status.textContent='Signed in, but this account has no Recipe Library access. Contact your administrator.';return;}d.close();toast('Signed in. Loading the authorized recipe library.');}
+  try{const result=await bridge().secureSignIn(form.elements.username.value,form.elements.password.value);form.elements.password.value='';if(!result.authorized){status.textContent='Signed in, but this account has no Recipe Library access. Contact your administrator.';return;}d.close();if(adminOnly)jcAdminTools();else toast('Signed in. Loading the authorized recipe library.');}
   catch(e){status.textContent=e.message||'Unable to sign in. Please try again.';}
   finally{busy=false;submit.disabled=close.disabled=false;}
  };
  d.showModal();form.elements.username.focus();
 }
-function jcAccountTop(){return '';}
+function jcAdminTools(){
+ if(!bridge()?.getUser()){jcSecureAccountDialog(true);return;}
+ if(document.getElementById('jcAdminTools'))return;
+ const d=document.createElement('dialog');d.id='jcAdminTools';d.setAttribute('aria-labelledby','jcAdminTitle');
+ d.innerHTML='<div class="jc-admin-head"><div><div class="jc-auth-brand">JENG CHI · RECIPEOS 2027</div><h2 id="jcAdminTitle">Administrator workspace</h2></div><button type="button" data-admin-close aria-label="Close">×</button></div><div class="jc-admin-content" role="status">Verifying administrator permissions…</div>';
+ document.body.appendChild(d);const content=d.querySelector('.jc-admin-content');
+ d.querySelector('[data-admin-close]').onclick=()=>d.close();d.addEventListener('close',()=>d.remove(),{once:true});d.showModal();
+ const tools=[['overview','Command Center','fa-chart-pie'],['masters','Master Components','fa-diagram-project'],['production','Batch Production','fa-kitchen-set'],['products','Ingredient Catalog','fa-boxes-stacked'],['quality','Quality & Review','fa-shield-halved'],['reports','Reports & Export','fa-file-export'],['activity','Version History','fa-clock-rotate-left'],['archive','Excel Originals','fa-file-excel']];
+ (async()=>{try{
+   const account=await bridge().getAdministratorAccount();if(!d.open)return;
+   if(!account){content.innerHTML='<p>This account is not authorized for administrator tools. Sign out to use your administrator account.</p><button type="button" data-admin-signout>Sign out</button>';return;}
+   content.innerHTML='<div class="jc-admin-identity"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i><span><b>'+H(account.username.toUpperCase())+'</b><small>'+(account.is_recipe_owner?'RecipeOS owner · Verified':'Administrator · Verified')+'</small></span></div>'+
+    (account.is_recipe_owner?'<a class="jc-admin-monitor" href="recipesmonitor.html" target="_blank" rel="noopener"><i class="fa-solid fa-chart-line" aria-hidden="true"></i><span><b>Recipe Monitor</b><small>Live visitor sessions and analytics</small></span><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>':'')+
+    '<div class="jc-admin-toolgrid">'+tools.map(([view,label,icon])=>'<button type="button" data-admin-go="'+view+'"><i class="fa-solid '+icon+'" aria-hidden="true"></i><span>'+H(label)+'</span></button>').join('')+'</div><div class="jc-admin-footer"><button type="button" data-admin-password>Change password</button><button type="button" data-admin-signout>Sign out</button></div>';
+  }catch(e){if(d.open)content.textContent=e.message||'Unable to verify administrator access.';}
+ })();
+ d.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.hasAttribute('data-admin-signout')){d.close();bridge()?.secureSignOut?.();return;}
+  if(b.hasAttribute('data-admin-password')){d.close();jcAdminPasswordDialog(false);return;}
+  if(b.dataset.adminGo){const account=await bridge().getAdministratorAccount().catch(()=>null);
+   if(!account){content.textContent='Administrator authorization expired. Please sign in again.';return;}
+   if(state.view==='workbook')try{await window.JCRecipeAdvanced?.flushPending?.();}catch(err){content.textContent='Save required before leaving: '+(err.message||err);return;}
+   d.close();go(b.dataset.adminGo);
+  }
+ });
+}
+function jcAdminPasswordDialog(recovery=false){
+ if(document.getElementById('jcAdminPassword'))return;
+ const d=document.createElement('dialog');d.id='jcAdminPassword';d.setAttribute('aria-labelledby','jcAdminPasswordTitle');
+ d.innerHTML='<div class="jc-auth-brand">JENG CHI · RECIPEOS 2027</div><h2 id="jcAdminPasswordTitle">'+(recovery?'Reset your password':'Change your password')+'</h2><p>Choose a new password of at least 12 characters. Your username and permissions stay unchanged.</p><form><label>New password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label><label>Confirm password<input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label><div role="status" aria-live="polite"></div><div class="jc-auth-actions"><button type="button" data-close>Cancel</button><button type="submit">Save new password</button></div></form>';
+ document.body.appendChild(d);const f=d.querySelector('form'),s=f.querySelector('[role=status]'),save=f.querySelector('[type=submit]'),close=f.querySelector('[data-close]');let busy=false;
+ close.onclick=()=>{if(!busy)d.close();};d.addEventListener('cancel',e=>{if(busy)e.preventDefault();});d.addEventListener('close',()=>{f.reset();d.remove();},{once:true});
+ f.onsubmit=async e=>{e.preventDefault();if(busy)return;const p=f.elements.password.value;if(p!==f.elements.confirmation.value){s.textContent='Passwords do not match.';return;}busy=true;save.disabled=close.disabled=true;s.textContent='Updating your password…';
+ try{await bridge().changeMyPassword(p);window.JCRecipeRecoveryPending=false;f.reset();d.close();toast('Password updated for Recipe Book and Recipe Monitor.');jcAdminTools();}
+ catch(e){s.textContent=e.message||'Unable to update the password.';}finally{busy=false;save.disabled=close.disabled=false;}
+ };
+ d.showModal();
+}
+function jcAccountTop(){const admin=bridge()?.getUser()&&bridge()?.getRole()==='admin';return '<button class="jc-admin-entry" type="button" data-secure-account="admin"><i class="fa-solid '+(admin?'fa-shield-halved':'fa-lock')+'" aria-hidden="true"></i><span>'+(admin?'Administrator tools':'Administrator access')+'</span></button>';}
 
 
 function jc224WorkspaceNav(){
@@ -15858,7 +15921,7 @@ function jc224OpenWorkspace(m){
  jc224SetWorkspace(jcCostSession(),m);go('costing');
 }
 
-function jcCostStandaloneShell(){return `<div class="je-app jc-cost-standalone jc225-no-sidebar" id="jeApp"><main class="je-main jc-cost-main"><header class="jc-cost-top">${jc224WorkspaceNav()}</header><div class="je-body" id="jeBody">${body()}</div><footer class="jc-cost-footer">© 2027 Jeng Chi Restaurant</footer></main></div><div class="je-toast" id="jeToast" hidden aria-live="polite"></div>`;}
+function jcCostStandaloneShell(){return `<div class="je-app jc-cost-standalone jc225-no-sidebar" id="jeApp"><main class="je-main jc-cost-main"><header class="jc-cost-top">${jc224WorkspaceNav()}${jcAccountTop()}</header><div class="je-body" id="jeBody">${body()}</div><footer class="jc-cost-footer">© 2027 Jeng Chi Restaurant</footer></main></div><div class="je-toast" id="jeToast" hidden aria-live="polite"></div>`;}
 function shell(){if(state.view==='costing')return jcCostStandaloneShell();return `<div class="je-app ${state.menu?'menu-open':''}" id="jeApp"><button type="button" class="jc-mobile-shade" data-menu="1" aria-label="Close menu"></button><aside class="je-sidebar je-sidebar-menu" aria-label="Jeng Chi restaurant menu"><div class="je-logo"><img class="je-big-transparent-logo" src="https://raw.githubusercontent.com/pgonzalez2910/jengchi-product-images/main/jengchilogo.jpg" alt="Jeng Chi Restaurant · Food Drink Dessert" loading="eager"></div><nav class="je-navscroll je-menu-navscroll">${menuNavigation()}</nav><div class="je-sidebottom"><div class="je-menu-bottom"><i class="fa-solid fa-book-open"></i><span>2027 Recipe Book</span><b>${cache.recipes.length}</b></div></div></aside><div class="je-main"><div class="je-topbar"><div class="je-flex"><button class="je-headbutton je-mobile-toggle" data-menu="1" aria-label="Toggle menu"><i class="fa-solid fa-bars"></i></button><div class="je-crumb"><button data-go="menu" class="je-top-home"><i class="fa-solid fa-house"></i> Jeng Chi Menu</button><span class="je-top-divider">/</span><b>${H(viewTitle())}</b></div>${jc224WorkspaceNav()}</div><div class="je-top-right">${jcAccountTop()}<span class="je-top-label"><span class="je-live-dot"></span> Recipe Book 2027</span><button class="je-headbutton" title="Menu categories" data-go="menu" aria-label="Menu categories"><i class="fa-solid fa-book-open"></i></button></div></div><div class="je-body" id="jeBody">${body()}</div><footer class="je-website-copyright"><strong>© 2027 Jeng Chi Restaurant. All rights reserved.</strong><span>Jeng Chi recipe library. Proprietary recipes and worksheets. All rights reserved.</span></footer></div></div><div class="je-toast" id="jeToast" hidden aria-live="polite"></div>`;}
 
 function viewTitle(){return ({menu:'Restaurant Menu',costing:'Recipe Calculator 360',overview:'Command Center',recipes:'Recipe Library',masters:'Master Components',production:'Production Planner',products:'Ingredient Catalog',quality:'Quality Center',reports:'Reports & Export',activity:'Version History',archive:'Original Excel Archive',workbook:'Excel Recipe Book',detail:'Recipe Profile',editor:'Recipe Editor'})[state.view]||'RecipeOS';}
@@ -16351,7 +16414,7 @@ if(ds.jc226Support){const cc=jcCostSession();cc.supportOpen=cc.supportOpen!==tru
 if(ds.costAction==='price-code'&&ds.costCode){const cc=jcCostSession();if(cc.mode!=='prices')cc.returnMode=cc.mode;cc.priceCode=ds.costCode;cc.mode='prices';cc.priceDraft=null;render();return;}
 if(ds.jc224Workspace){jc224OpenWorkspace(ds.jc224Workspace);return;}
 if(ds.jc217Recipe){jc217Choose(ds.jc217Recipe);return;}
-if(ds.secureAccount){if(ds.secureAccount==='signin'){if(!user())jcSecureAccountDialog();}else if(ds.secureAccount==='signout'&&user()&&confirm('Sign out of RecipeOS on this device?'))bridge()?.secureSignOut?.();return;}
+if(ds.secureAccount){if(ds.secureAccount==='admin')jcAdminTools();else if(ds.secureAccount==='signin'){if(!bridge()?.getUser())jcSecureAccountDialog();}else if(ds.secureAccount==='signout'&&bridge()?.getUser()&&confirm('Sign out of RecipeOS on this device?'))bridge()?.secureSignOut?.();return;}
 if(ds.costAction){if(true){if(ds.costAction==='pick-product')jcCostChoose(ds.costRow,ds.costCode);else jcCostAction(ds.costAction,ds.costRow);}return;}
 if(ds.recipeExport){jcExportDialog();return;}
 if(ds.menuCat&&b.closest('.je-menu-navscroll')){
@@ -16448,8 +16511,9 @@ if(t.dataset.editKind&&state.content){state.content.recipe_kind=t.value;setDirty
 if(t.dataset.ing!==undefined&&t.dataset.field&&state.content){const x=state.content.ingredients?.[Number(t.dataset.ing)];if(!x)return;const f=t.dataset.field;x[f]=f==='quantity'?(t.value===''?'':Number(t.value)):t.value;if(f==='master_id')x.name=recipeName(t.value);setDirty();return;}
 });
 const onAuthChange=async()=>{const logged=!!user();root.hidden=false;document.body.classList.add('je-live');if(!logged){jcCostUser=null;jcCostState=null;jcFullDataReady=false;jcFullDataError='';jcResumeReady=false;jcResumeUser=null;jcResumeScroll=null;jcResumeRoute=null;state.view='menu';state.selectedId=null;state.wbSheet=null;cache.recipes=PUBLIC_CATALOG.map(r=>({...r,published_data:null}));cache.drafts=[];cache.links=[];cache.products=[];state.authReady=true;state.view=state.view==='editor'?'menu':state.view;document.body.classList.remove('je-excel');render();return;}await refresh();};
-window.JCRecipeCore={onAuthChange,syncProgress:jc223SyncProgress,refreshCompactLabel:jcRefreshCompactLabel,refreshWorkbookTabs:()=>{if(state.view==='workbook')render();},onCloudChange:()=>{if(user()&&!state.loading&&jcFullDataReady){collectCandidates();render()}},onSheetChange:()=>{},openDashboard:()=>go('overview')};
+window.JCRecipeCore={onAuthChange,showRecovery:()=>jcAdminPasswordDialog(true),syncProgress:jc223SyncProgress,refreshCompactLabel:jcRefreshCompactLabel,refreshWorkbookTabs:()=>{if(state.view==='workbook')render();},onCloudChange:()=>{if(user()&&!state.loading&&jcFullDataReady){collectCandidates();render()}},onSheetChange:()=>{},openDashboard:()=>go('overview')};
 onAuthChange();
+if(window.JCRecipeRecoveryPending)setTimeout(()=>jcAdminPasswordDialog(true),0);
 let jcPreviousUser=user()?.id||null;
 setInterval(()=>{const currentId=user()?.id||null;if(currentId!==jcPreviousUser){jcPreviousUser=currentId;onAuthChange().catch(console.warn)}},2500);
 })();
@@ -17377,4 +17441,39 @@ body.jc-cost-route #jcCoreApp .jc-cost-standalone .jcc-existing{max-width:1900px
 @media(max-width:750px){body.jc-cost-route #jcCoreApp .jc-cost-standalone .jcc-existing{padding:8px!important}#jcCoreApp .jc238-workspace .jc228-analysis{grid-template-columns:1fr}#jcCoreApp .jc238-summary .jc228-kpi{min-height:75px}#jcCoreApp .jc237-tab{flex-basis:140px}}
 </style>
 <style id="jcCompact239">#jcCoreApp .jc239-recovery{border:1px solid #cadbd1;background:#f4f8f5;padding:14px;margin:10px 0;border-radius:6px}#jcCoreApp .jc239-recovery h3{margin:0 0 10px;font-size:16px;color:#244d40}#jcCoreApp .jc239-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:12px}#jcCoreApp .jc239-metrics>div{padding:9px;background:white;border:1px solid #dce5e1;border-radius:4px}#jcCoreApp .jc239-metrics small,#jcCoreApp .jc239-metrics strong{display:block}#jcCoreApp .jc239-metrics strong{font-size:19px;margin-top:5px;color:#244d40}#jcCoreApp .jc239-controls{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin:8px 0}#jcCoreApp .jc239-controls label{flex:1 1 180px;max-width:320px}#jcCoreApp .jc239-actions{display:flex;justify-content:flex-end;margin:0 0 8px}@media(max-width:700px){#jcCoreApp .jc239-metrics{grid-template-columns:1fr 1fr}}</style>
+<style id="jc377AdminAccess">
+#jcCoreApp .jc-admin-entry{display:inline-flex!important;align-items:center;justify-content:center;gap:7px;padding:9px 12px;min-height:38px!important;background:#285d49;color:white;border:1px solid #285d49;border-radius:7px;font-size:12px;font-weight:700;white-space:nowrap;flex-shrink:0}
+#jcCoreApp .jc-admin-entry:hover{background:#194637}
+#jcCoreApp .jc-admin-entry:focus-visible{outline:3px solid #76b9a7;outline-offset:2px}
+#jcCoreApp .jc-cost-top .jc-admin-entry{margin-left:auto}
+#jcAdminTools,#jcAdminPassword{width:min(570px,calc(100% - 28px));max-height:calc(100dvh - 28px);overflow:auto;box-sizing:border-box;border:1px solid #d5e2d9;border-radius:13px;padding:24px;background:white;color:#192e39;font:14px system-ui,sans-serif;box-shadow:0 20px 70px #0003}
+#jcAdminPassword{width:min(440px,calc(100% - 28px))}
+#jcAdminTools::backdrop,#jcAdminPassword::backdrop{background:#10273980}
+#jcAdminTools .jc-admin-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+#jcAdminTools .jc-auth-brand,#jcAdminPassword .jc-auth-brand{font-size:11px;letter-spacing:1.4px;font-weight:800;color:#285d49}
+#jcAdminTools h2,#jcAdminPassword h2{margin:7px 0 16px;font-size:23px;line-height:1.25}
+#jcAdminTools button,#jcAdminPassword button{cursor:pointer;font:600 13px system-ui;border:1px solid #cbd9d2;border-radius:7px;background:white;color:#285d49;padding:10px 12px}
+#jcAdminTools [data-admin-close]{font-size:22px;padding:1px 9px;height:32px}
+#jcAdminTools .jc-admin-identity{display:flex;gap:10px;align-items:center;background:#f2f7f4;border:1px solid #dce8e0;border-radius:8px;padding:12px;margin-bottom:14px;color:#285d49}
+#jcAdminTools .jc-admin-identity>i{font-size:20px}
+#jcAdminTools .jc-admin-identity small,#jcAdminTools .jc-admin-monitor small{display:block;margin-top:4px;font-size:12px;font-weight:400}
+#jcAdminTools .jc-admin-monitor{display:flex;text-decoration:none;align-items:center;gap:13px;background:#285d49;color:white;padding:15px;border-radius:8px;margin-bottom:14px}
+#jcAdminTools .jc-admin-monitor span{flex:1}
+#jcAdminTools .jc-admin-monitor>i:first-child{font-size:24px}
+#jcAdminTools .jc-admin-monitor:hover{background:#194637}
+#jcAdminTools .jc-admin-toolgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#jcAdminTools .jc-admin-toolgrid button{text-align:left;display:flex;align-items:center;gap:9px;min-height:46px}
+#jcAdminTools .jc-admin-toolgrid button:hover{background:#edf5ef;border-color:#91b09b}
+#jcAdminTools .jc-admin-footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px;border-top:1px solid #e0e8e3;padding-top:12px}
+#jcAdminPassword p{color:#52656a;line-height:1.5}
+#jcAdminPassword form{display:grid;gap:12px}
+#jcAdminPassword label{display:grid;gap:6px;font-weight:650}
+#jcAdminPassword input{box-sizing:border-box;width:100%;padding:10px;font:16px system-ui;border:1px solid #cad7d1;border-radius:6px}
+#jcAdminPassword .jc-auth-actions{display:flex;justify-content:flex-end;gap:8px}
+#jcAdminPassword button[type=submit]{background:#285d49;color:white}
+#jcSecureAccount .jc-admin-auth-actions{justify-content:space-between;flex-wrap:wrap}
+#jcSecureAccount [data-reset]{border:0;padding-left:0;text-decoration:underline;background:transparent}
+@media(max-width:760px){#jcCoreApp .je-topbar .je-top-right:has(.jc-admin-entry){display:flex!important;margin-left:auto;flex-wrap:nowrap!important}#jcCoreApp .jc-admin-entry{font-size:11px;padding:8px;white-space:normal}#jcCoreApp .jc-cost-top .jc-admin-entry{margin:0 auto}#jcAdminTools,#jcAdminPassword{padding:18px}#jcAdminTools .jc-admin-toolgrid{grid-template-columns:1fr}}
+@media print{#jcCoreApp .jc-admin-entry,#jcAdminTools,#jcAdminPassword{display:none!important}}
+</style>
 </body></html>
