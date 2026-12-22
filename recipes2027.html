@@ -6503,9 +6503,9 @@ async function afterLogin(){
   const {data:{user}}=await client.auth.getUser();
   let nextRole=null;
   if(user){
-    const {data,error}=await client.from('jc_recipe_library_editors').select('access_role').eq('user_id',user.id).eq('active',true).maybeSingle();
-    if(error)throw error;
-    nextRole=data?.access_role||null;
+    const result=await accountRequest({action:'session_role'});
+    if(result.user_id!==user.id)throw Error('RecipeOS session changed. Please sign in again.');
+    nextRole=result.role||null;
   }
   loginUser=user;editorRole=nextRole;
   if(previousUser&&(previousUser!==user?.id||previousRole!==editorRole)){
@@ -6663,7 +6663,7 @@ async function accountRequest(payload){
     method:'POST',headers,body:JSON.stringify(payload),cache:'no-store'
   });
   const data=await response.json().catch(()=>({}));
-  if(!response.ok)throw new Error(data.error||('Server error '+response.status));
+  if(!response.ok){const error=new Error(data.error||('Server error '+response.status));error.status=response.status;throw error;}
   return data;
 }
 function validChosenPassword(value){return typeof value==='string' && value.length>=6 && value.length<=128;}
@@ -7032,10 +7032,10 @@ async function bsyncSelected(inputFiles){
 })();
 
 async function verifiedRecipeAdministrator(){
- const cc=getClient();const {data:{user},error}=await cc.auth.getUser();if(error||!user)return null;
- const [account,editor]=await Promise.all([cc.from('jc_recipe_library_accounts').select('username,active,access_role,is_recipe_owner').eq('auth_user_id',user.id).eq('active',true).eq('access_role','admin').maybeSingle(),cc.from('jc_recipe_library_editors').select('access_role').eq('user_id',user.id).eq('active',true).eq('access_role','admin').maybeSingle()]);
- if(account.error||editor.error)throw Error('Unable to verify administrator access. Please try again.');
- return account.data&&editor.data?account.data:null;
+ try{
+  const result=await accountRequest({action:'verify_admin'});
+  return result.account?.active&&result.account?.access_role==='admin'?result.account:null;
+ }catch(error){if(error.status===401||error.status===403)return null;throw error;}
 }
 window.JCRecipeBridge={
  getAdministratorAccount:verifiedRecipeAdministrator,
@@ -13539,7 +13539,7 @@ const navGroups=[['TOOLS',[['masters','Master Components',ICON.masters],['produc
 const state={view:'menu',menuCategory:'Steamed Juicy Dumpling',menuSearch:'',department:'ALL',query:'',status:'ALL',sort:'name',page:0,pageSize:35,selectedId:null,detailTab:'ingredients',wbSheet:null,wbQuery:'',editor:false,editorMode:'grid',content:null,originalContent:null,productionQty:'',draftBusy:false,dirty:false,saveTimer:null,saveToken:0,history:[],historyLoading:false,alert:'',alertError:false,authReady:false,loading:false,menu:false,inspectCandidate:null,candidateQuery:'',productSearch:'',reportDep:'ALL',reportSearch:'',recentLimit:6,sourceFilter:'ALL',masterFilter:'ALL',uiRefresh:0};
 const cache={recipes:[],links:[],drafts:[],products:[],versionRows:[],source:[],masterCandidates:[],sourceReady:false};
 // Increment for each website release; the data stamp tracks loaded recipe records independently.
-const JC_COMPACT_BUILD=379;
+const JC_COMPACT_BUILD=380;
 function jcCompactLabel(){const times=[...cache.recipes.map(r=>r.updated_at),...sourceSheets().map(s=>s.updated_at),...cache.drafts.map(d=>d.updated_at),...(window.JCRecipeAdvanced?.revisionTimes?.()||[])];const latest=times.reduce((max,v)=>Math.max(max,Date.parse(v||'')||0),0);return 'COMPACT '+JC_COMPACT_BUILD+(latest?'.'+latest+' · DATA '+new Date(latest).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+' UTC':'');}
 function jcCompactMarkup(){return '<span data-jc-compact-label>'+H(jcCompactLabel())+'</span>';}
 function jcRefreshCompactLabel(){const label=jcCompactLabel();document.querySelectorAll('[data-jc-compact-label]').forEach(el=>{el.textContent=label;});}
