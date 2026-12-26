@@ -94,7 +94,7 @@ body{font-size:16px}main{max-width:none;width:100%;padding:24px 26px 35px}header
 <section id="monitorView" hidden>
 <div class="toolbar panel"><button id="monitorHome"><i class="fa-solid fa-house"></i> Departments</button><button id="monitorRefresh"><i class="fa-solid fa-rotate-right"></i> Refresh</button><span class="small">Administrator only · Central time</span></div>
 <div class="summary" id="monitorStats"></div>
-<div class="monitor panel" id="appreciationAdmin"><h3>💌 Scheduling appreciation &amp; popup controls</h3><p>Reset a department to allow two new automatic views per browser. Prior responses and reset history are preserved. Responses are anonymous; the selected message and transmission status are recorded, not a person's identity.</p><div class="toolbar"><button id="appreciationRefresh" type="button"><i class="fa-solid fa-rotate-right"></i> Refresh appreciation</button></div><div id="appreciationStats" class="table-scroll"></div><h3>Response history</h3><div id="appreciationResponses" class="table-scroll"></div><h3>Reset history (Central time)</h3><div id="appreciationResets" class="table-scroll"></div><p id="appreciationStatus" role="status"></p></div>
+<div class="monitor panel" id="appreciationAdmin"><h3>💌 Scheduling appreciation &amp; popup controls</h3><p>Reset a department to allow two new automatic views per browser. Prior responses and reset history are preserved. Responses are anonymous; the selected message and transmission status are recorded, not a person's identity.</p><div class="toolbar"><button id="appreciationRefresh" type="button"><i class="fa-solid fa-rotate-right"></i> Refresh appreciation</button></div><h3>Popup views remaining</h3><p>2/2 = two automatic popups left · 1/2 = one left · 0/2 = finished. Manual opening does not use a view.</p><div id="appreciationViews" class="table-scroll"></div><p class="small">Your browser uses its own counter. Anonymous browser totals include only browsers observed since this feature was added, including this browser if recorded. No employee identity is collected.</p><div id="appreciationStats" class="table-scroll"></div><h3>Response history</h3><div id="appreciationResponses" class="table-scroll"></div><h3>Reset history (Central time)</h3><div id="appreciationResets" class="table-scroll"></div><p id="appreciationStatus" role="status"></p></div>
 <div class="monitor panel"><h3>Activity filters</h3><div class="auditFilters">
 <label>Activity from (UTC)<input type="date" id="auditFrom"></label><label>Through (UTC)<input type="date" id="auditTo"></label>
 <label>Department<select id="auditDept"><option value="">All departments</option></select></label>
@@ -392,6 +392,9 @@ let serverThanksBusy=false,welcomeContext=null,welcomeVisits={},welcomeSent={},w
 function readWelcome(key){try{return localStorage.getItem(key)}catch(e){return null}}
 function writeWelcome(key,v){try{localStorage.setItem(key,v)}catch(e){}}
 function welcomeKeys(role,g){return role==='Server'&&g===0?{visit:SERVER_WELCOME_KEY,sent:SERVER_THANKS_SENT}:{visit:'jc-appreciation-visit-'+role+'-'+g,sent:'jc-appreciation-sent-'+role+'-'+g}}
+function popupUsed(role,g){const k=welcomeKeys(role,g).visit;return Math.max(0,Math.min(2,Math.floor(Math.max(welcomeVisits[k]||0,Number(readWelcome(k))||0))))}
+let popupViewBrowser=null;
+function recordPopupCount(role,g,used){try{let id=readWelcome('jc-appreciation-view-browser-v1')||popupViewBrowser;if(!id){id=crypto.randomUUID();popupViewBrowser=id;writeWelcome('jc-appreciation-view-browser-v1',id)}db.rpc('jc_schedule_appreciation_record_views',{p_department:role,p_generation:g,p_browser:id,p_used:used}).then(()=>{},()=>{})}catch(e){}}
 function serverThanksStatus(message,error=false){const el=$('swDeliveryStatus');el.hidden=false;el.classList.toggle('error',error);el.textContent=message}
 function setServerThanksSent(ctx){welcomeSent[ctx.keys.sent]=true;writeWelcome(ctx.keys.sent,'1');$('swChoices').hidden=true;$('swThanks').hidden=true;$('swEmailFallback').hidden=true;serverThanksStatus(ctx.role==='Server'?'💚 ありがとうございます！ / Thank you! Your message has been sent.':'💚 Thank you! Your message has been sent.')}
 function configureWelcome(role){
@@ -412,13 +415,14 @@ async function showServerWelcome(manual=false){
  const q=await db.from('jc_schedule_appreciation_campaigns').select('generation').eq('department',role).single();
  if(n!==welcomeRequest||role!==department||week!==FIRST||monitoring||swPopup.open)return;
  if(q.error){if(manual)toast('Unable to load the welcome message. Please try again.');return}
- const generation=q.data.generation,keys=welcomeKeys(role,generation),visits=Math.max(welcomeVisits[keys.visit]||0,Number(readWelcome(keys.visit))||0);
- if(!manual&&visits>=2)return;
+ const generation=q.data.generation,keys=welcomeKeys(role,generation),visits=popupUsed(role,generation);
+ if(!manual&&visits>=2){recordPopupCount(role,generation,visits);return;}
  welcomeContext={role,generation,keys};configureWelcome(role);
  if(welcomeSent[keys.sent]||readWelcome(keys.sent)==='1')setServerThanksSent(welcomeContext);
  else{$('swChoices').hidden=false;$('swThanks').hidden=false;$('swThanks').disabled=true;$('swDeliveryStatus').hidden=true;$('swEmailFallback').hidden=true;swPopup.querySelectorAll('input[name="swReaction"]').forEach(x=>x.checked=false)}
  swPopup.showModal();
  if(!manual){welcomeVisits[keys.visit]=visits+1;writeWelcome(keys.visit,String(visits+1))}
+ recordPopupCount(role,generation,manual?visits:visits+1);
 }
 $('reopenServerWelcome').onclick=()=>showServerWelcome(true);
 function closeServerWelcome(){if(!serverThanksBusy&&swPopup.open)swPopup.close()}
@@ -441,10 +445,11 @@ const appreciationDate=t=>new Date(t).toLocaleString('en-US',{timeZone:'America/
 async function loadAppreciationAdmin(){
  if(access!=='admin'||!monitoring)return;
  $('appreciationStatus').textContent='Loading appreciation activity…';
- const [a,b,d]=await Promise.all([db.from('jc_schedule_appreciation_campaigns').select('department,generation'),db.from('jc_schedule_appreciation_responses').select('department,generation,choice,state,created_at,updated_at').order('created_at',{ascending:false}).limit(1000),db.from('jc_schedule_appreciation_resets').select('department,generation,reset_at').order('reset_at',{ascending:false}).limit(1000)]);
+ const [a,b,d,v]=await Promise.all([db.from('jc_schedule_appreciation_campaigns').select('department,generation'),db.from('jc_schedule_appreciation_responses').select('department,generation,choice,state,created_at,updated_at').order('created_at',{ascending:false}).limit(1000),db.from('jc_schedule_appreciation_resets').select('department,generation,reset_at').order('reset_at',{ascending:false}).limit(1000),db.rpc('jc_schedule_appreciation_view_summary')]);
  if(access!=='admin'||!monitoring)return;
  if(a.error||b.error||d.error){$('appreciationStatus').textContent='Could not load appreciation activity.';return}
  const rows=b.data,counts=(role,choice)=>rows.filter(x=>x.department===role&&x.choice===choice&&x.state==='sent').length;
+ $('appreciationViews').innerHTML='<table><thead><tr><th>Department</th><th>Your browser<br>Left</th><th>2/2<br>Browsers</th><th>1/2<br>Browsers</th><th>0/2<br>Browsers</th></tr></thead><tbody>'+APPRECIATION_DEPTS.map(role=>{const g=a.data.find(x=>x.department===role)?.generation??0,remaining=2-popupUsed(role,g),r=v.data?.find(x=>x.department===role);return '<tr><td>'+esc(role)+'</td><td><strong style="display:inline-block;padding:4px 9px;border-radius:8px;background:'+(remaining===0?'#eef1f3':remaining===1?'#fff4dc':'#e5f4e9')+';color:#173b3c;white-space:nowrap">'+remaining+'/2</strong></td><td>'+(v.error?'—':r?.remaining_two??0)+'</td><td>'+(v.error?'—':r?.remaining_one??0)+'</td><td>'+(v.error?'—':r?.remaining_zero??0)+'</td></tr>'}).join('')+'</tbody></table>';
  $('appreciationStats').innerHTML='<table><thead><tr><th>Department</th><th>Reset count</th><th>😊 Thank you</th><th>🙌 Big help</th><th>💛 Extra effort</th><th>Current round sent</th><th>Action</th></tr></thead><tbody>'+APPRECIATION_DEPTS.map(role=>{let g=a.data.find(x=>x.department===role)?.generation??0;return '<tr><td>'+esc(role)+'</td><td>'+g+'</td><td>'+counts(role,'thanks')+'</td><td>'+counts(role,'help')+'</td><td>'+counts(role,'appreciate')+'</td><td>'+rows.filter(x=>x.department===role&&x.generation===g&&x.state==='sent').length+'</td><td><button data-appreciation-reset="'+esc(role)+'">Reset popup</button></td></tr>'}).join('')+'</tbody></table>';
  $('appreciationResponses').innerHTML=rows.length?'<table><thead><tr><th>Department</th><th>Round</th><th>Choice</th><th>Status</th><th>Time (Central)</th></tr></thead><tbody>'+rows.map(x=>'<tr><td>'+esc(x.department)+'</td><td>'+(x.generation+1)+'</td><td>'+esc(choiceLabels[x.choice]||x.choice)+'</td><td>'+esc(x.state)+'</td><td>'+esc(appreciationDate(x.updated_at))+'</td></tr>').join('')+'</tbody></table>':'No responses yet.';
  $('appreciationResets').innerHTML=d.data.length?'<table><thead><tr><th>Department</th><th>Reset #</th><th>Time</th></tr></thead><tbody>'+d.data.map(x=>'<tr><td>'+esc(x.department)+'</td><td>'+x.generation+'</td><td>'+esc(appreciationDate(x.reset_at))+'</td></tr>').join('')+'</tbody></table>':'No resets recorded.';
