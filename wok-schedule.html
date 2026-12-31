@@ -442,7 +442,8 @@ body{font-size:16px}.hdr{height:auto;min-height:78px;padding:8px 20px;flex-wrap:
 <div class="ddiv"></div>
 <button class="di" onclick="ScheduleApp.autoAssignWeek();ScheduleApp.closeAllMenus()"><span class="ico">⚡</span>Auto-Assign Lunch &amp; Noodles</button>
 <button class="di" onclick="ScheduleApp.showDuplicateDialog();ScheduleApp.closeAllMenus()"><span class="ico">🔄</span>Duplicate Schedule</button>
-<button class="di" onclick="ScheduleApp.generatePDFWithJSPDF();ScheduleApp.closeAllMenus()"><span class="ico">📄</span>Export PDF</button>
+<button class="di" onclick="ScheduleApp.generatePDFWithJSPDF();ScheduleApp.closeAllMenus()"><span class="ico">📄</span>Export Weekly PDF</button>
+<button class="di" onclick="ScheduleApp.printSelectedDates();ScheduleApp.closeAllMenus()"><span class="ico">🖨</span>Print Selected Dates</button>
 <div class="ddiv"></div>
 <button class="di" onclick="ScheduleApp.showView('saved');ScheduleApp.closeAllMenus()"><span class="ico">💾</span>View Saved Schedules</button>
 </div>
@@ -498,6 +499,7 @@ body{font-size:16px}.hdr{height:auto;min-height:78px;padding:8px 20px;flex-wrap:
 <button class="ib" onclick="ScheduleApp.showRepeatDialog()" data-tip="Repeat Schedule"><i class="fas fa-redo"></i></button>
 <button class="ib" onclick="ScheduleApp.showSmartAssignModal()" data-tip="Smart Auto-Assign" style="background:#047857;color:#fff;border-color:#047857"><i class="fas fa-robot"></i></button>
 </div>
+<div class="cg no-print" style="margin-left:8px"><label for="printFrom">Print date range</label><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><select id="printFrom" aria-label="Print start date"></select><span>to</span><select id="printTo" aria-label="Print end date"></select><button class="bs bsm" onclick="ScheduleApp.printSelectedDates()"><i class="fas fa-print"></i> Print Selected Dates</button></div></div>
 <div id="autoSaveIndicator" class="autosave-ind"><i class="fas fa-check-circle"></i> Auto-saved</div>
 </div>
 <div class="wok-legend"><span>🍱 Lunch · Almuerzo · 午餐</span><span>🍜 Noodles · Fideos · 面条</span><span>☀️ AM · Mañana · 早班</span><span>🌙 PM · Tarde · 晚班</span></div><div class="rules-banner">
@@ -1551,6 +1553,7 @@ tbody += '</tr>';
 }
 tbody += '</tbody>';
 document.getElementById('scheduleContainer').innerHTML = '<div class="sch-wrap"><table class="sch-table">' + thead + tbody + '</table></div>';
+updatePrintDateOptions();
 calcStats();
 }
 function renderEmpTally(slotKey) {
@@ -3322,15 +3325,32 @@ else { toast('Deleted', 'success'); loadSavedSchedules(); }
 
 
 
-function generatePDFWithJSPDF() {
+function updatePrintDateOptions() {
+    var from = document.getElementById('printFrom'), to = document.getElementById('printTo');
+    if (!from || !to || !getSelectedWeekStartValue()) return;
+    var oldFrom = from.value, oldTo = to.value;
+    var days = getDisplayDayOrder().map(function(day) { return formatLocalISO(getDateForInternalDay(day)); });
+    var opts = days.map(function(iso) { var d = new Date(iso + 'T00:00:00'); return '<option value="' + iso + '">' + d.toLocaleDateString('en-US', {weekday:'short',month:'short',day:'numeric'}) + '</option>'; }).join('');
+    from.innerHTML = opts; to.innerHTML = opts;
+    from.value = days.indexOf(oldFrom) >= 0 ? oldFrom : days[0];
+    to.value = days.indexOf(oldTo) >= 0 ? oldTo : days[days.length-1];
+}
+function printSelectedDates() {
+    var from = document.getElementById('printFrom').value, to = document.getElementById('printTo').value;
+    if (!from || !to || from > to) { toast('Choose a valid print date range', 'error'); return; }
+    generatePDFWithJSPDF({from:from,to:to});
+}
+function generatePDFWithJSPDF(range) {
     var v = document.getElementById('weekStart').value;
     if (!v) { toast('Select a week', 'error'); return; }
-    var ws = new Date(v + 'T00:00:00');
-    var displayStart = new Date(v + 'T00:00:00');
-    var endDate = new Date(displayStart);
-    endDate.setDate(displayStart.getDate() + 6);
-    var dateRange = (displayStart.getMonth() + 1) + '/' + displayStart.getDate() + ' – ' + (endDate.getMonth() + 1) + '/' + endDate.getDate() + '/' + endDate.getFullYear();
     var displayOrder = getDisplayDayOrder();
+    if (range) displayOrder = displayOrder.filter(function(day) { var iso = formatLocalISO(getDateForInternalDay(day)); return iso >= range.from && iso <= range.to; });
+    if (!displayOrder.length) { toast('No dates in the selected week', 'error'); return; }
+    var displayStart = getDateForInternalDay(displayOrder[0]);
+    var endDate = getDateForInternalDay(displayOrder[displayOrder.length-1]);
+    var dateRange = displayStart.toLocaleDateString('en-US') + (displayOrder.length > 1 ? ' – ' + endDate.toLocaleDateString('en-US') : '');
+    var hasRoleMismatch = false;
+    function printEscape(value) { return String(value == null ? '' : value).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
     var colDates = [];
     for (var p = 0; p < displayOrder.length; p++) {
         var dayIdx = displayOrder[p];
@@ -3347,6 +3367,7 @@ function generatePDFWithJSPDF() {
         var sk = keys[ki];
         var slot = currentSchedule[sk];
         var cells = '';
+        var hasWorkingDay = false;
         for (var dayPos = 0; dayPos < displayOrder.length; dayPos++) {
             var day = displayOrder[dayPos];
             // Calculate cell date
@@ -3385,8 +3406,13 @@ function generatePDFWithJSPDF() {
                 continue;
             }
             var role = slot.roles ? (slot.roles[day] || {}) : {};
-            var isLunch = role.lunch === slot.employee;
-            var isNoodle = role.noodle === slot.employee;
+            hasWorkingDay = true;
+            // The schedule UI assigns roles to rows. Legacy employee-name values can become stale when a row is reassigned.
+            var isLunch = !!role.lunch;
+            var isNoodle = !!role.noodle;
+            var lunchMismatch = isLunch && role.lunch !== slot.employee;
+            var noodleMismatch = isNoodle && role.noodle !== slot.employee;
+            if (lunchMismatch || noodleMismatch) hasRoleMismatch = true;
             var shiftLines = '';
             for (var vi = 0; vi < valid.length; vi++) {
                 var s = valid[vi];
@@ -3395,11 +3421,11 @@ function generatePDFWithJSPDF() {
                 shiftLines += '<div class="shift-line">' + ico + ' ' + to12(s.start) + '–' + to12(s.end) + '</div>';
             }
             var badges = '';
-            if (isLunch) badges += '<span class="badge lunch">🍱 Lunch</span>';
-            if (isNoodle) badges += '<span class="badge noodle">🍜 Noodle</span>';
+            if (isLunch) badges += '<span class="badge lunch">Lunch' + (lunchMismatch ? ' *' : '') + '</span>';
+            if (isNoodle) badges += '<span class="badge noodle">Noodle' + (noodleMismatch ? ' *' : '') + '</span>';
             cells += '<td class="cell' + (isLunch ? ' lunch-day' : '') + (isNoodle ? ' noodle-day' : '') + '">' + shiftLines + (badges ? '<div class="badges">' + badges + '</div>' : '') + '</td>';
         }
-        rows += '<tr><td class="emp-cell">' + slot.employee + '</td>' + cells + '</tr>';
+        if (!range || hasWorkingDay) rows += '<tr><td class="emp-cell">' + printEscape(slot.employee) + '</td>' + cells + '</tr>';
     }
     var thRows = '';
     for (var hp = 0; hp < displayOrder.length; hp++) {
@@ -3446,19 +3472,21 @@ function generatePDFWithJSPDF() {
     html += '<img class="logo-img" src="https://raw.githubusercontent.com/pgonzalez2910/jengchi-product-images/main/jengchilogo.jpg" alt="Jeng Chi Logo" onerror="this.style.display=\'none\'">';
     html += '<div class="header-text">';
     html += '<h1>JENG CHI RESTAURANT</h1>';
-    html += '<h2>Executive Employee Schedule · 員工排班表</h2>';
-    html += '<div class="range">Week of ' + dateRange + '</div>';
+    html += '<h2>Wok Chef Schedule · 員工排班表</h2>';
+    html += '<div class="range">' + (range ? 'Selected dates: ' : 'Week of ') + dateRange + '</div>';
     html += '</div>';
     html += '</div>';
     html += '<table><colgroup><col class="col-emp">';
-    for (var ci = 0; ci < 7; ci++) html += '<col>';
+    for (var ci = 0; ci < displayOrder.length; ci++) html += '<col>';
     html += '</colgroup><thead><tr>';
     html += '<th class="emp-th" style="font-size:13px;font-weight:800;color:#64748B">Employee<br><span style="font-size:11px;color:#94A3B8">員工</span></th>';
     html += thRows;
-    html += '</tr></thead><tbody>' + rows + '</tbody></table>';
+    html += '</tr></thead><tbody>' + (rows || '<tr><td colspan="' + (displayOrder.length+1) + '">No scheduled employees for these dates.</td></tr>') + '</tbody></table>';
+    if (hasRoleMismatch) html += '<p style="margin-top:10px;font-size:11px;color:#92400E">* Assignment shown as displayed in the schedule row; the historical saved employee name differs. Verify with the manager.</p>';
     html += '<div class="footer">Generated by JENG CHI Schedule System · ' + new Date().toLocaleString() + '</div>';
     html += '</body></html>';
     var w = window.open('', '_blank');
+    if (!w) { toast('Allow pop-ups to open the print preview', 'error'); return; }
     w.document.write(html);
     w.document.close();
     setTimeout(function() { w.print(); }, 600);
@@ -4366,6 +4394,7 @@ reassignEmployee: reassignEmployee,
 toggleRole: toggleRole,
 autoAssignWeek: autoAssignWeek,
 generatePDFWithJSPDF: generatePDFWithJSPDF,
+printSelectedDates: printSelectedDates,
 selectScheduleForDuplicate: selectScheduleForDuplicate,
 closeDuplicateDialog: closeDuplicateDialog,
 confirmDuplicate: confirmDuplicate,
